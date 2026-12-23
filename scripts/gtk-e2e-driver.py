@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""AT-SPI driver for the trimphoto headless e2e harness.
+
+One command per process invocation (the shell harness calls `drv <cmd>`), so a
+hang in one step cannot poison the next. Widgets are found by role + accessible
+name; enabled/disabled is the SENSITIVE state, which is theme-independent.
+
+Commands: wait-app | save-state | labels | dump | chooser-ready | chooser-filter |
+          chooser-set-path | chooser-confirm | chooser-gone | popup-ready |
+          popup-close
+"""
+import os
+import subprocess
+import sys
+import time
+
+import gi
+
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi
+
+APP = "trimphoto"
+
+# The launch chooser's title and the roles it may wear: the portal's backend
+# exposes a 'file chooser', GTK's own in-process dialog a 'dialog'.
+CHOOSER_TITLE = "Open Image"
+CHOOSER_ROLES = ("file chooser", "dialog", "frame", "window")
+
+
+def nodes(root):
+    stack = [root]
+    out = []
+    while stack:
+        n = stack.pop()
+        if n is None:
+            continue
+        out.append(n)
+        for i in range(n.get_child_count()):
+            stack.append(n.get_child_at_index(i))
+    return out
+
+
+def find_app(sub=APP):
+    Atspi.init()
+    desktop = Atspi.get_desktop(0)
+    for _ in range(60):
+        for i in range(desktop.get_child_count()):
+            c = desktop.get_child_at_index(i)
+            if c and sub in (c.get_name() or "").lower():
+                return c
+        time.sleep(1)
+    return None
+
+
+def frame():
+    app = find_app()
+    if app is None:
+        return None
+    for n in nodes(app):
+        if n.get_role_name() == "frame":
+            return n
+    return None
+
+
+def by_role_name(root, role, name):
+    for n in nodes(root):
+        if n.get_role_name() == role and (n.get_name() or "") == name:
+            return n
+    return None
+
+
+def sensitive(n):
+    return n.get_state_set().contains(Atspi.StateType.SENSITIVE)
+
+
+def desktop():
+    Atspi.init()
+    return Atspi.get_desktop(0)
+
+
+def chooser_root(wait=60):
+    """The launch chooser, wherever it lives: the portal's process or the
+    app's own dialog.  Matched by role and title, not by process.  wait=0
+    gives a single scan, for "is it gone yet" checks."""
+    d = desktop()
+    for _ in range(max(wait, 1)):
+        for i in range(d.get_child_count()):
+            for n in nodes(d.get_child_at_index(i)):
+                if n.get_role_name() in CHOOSER_ROLES and n.get_name() == CHOOSER_TITLE:
+                    return n
+        if wait == 0:
+            return None
+        time.sleep(1)
+    return None
+
+
+def set_text(node, text):
+    Atspi.EditableText.set_text_contents(node, text)
+    got = Atspi.Text.get_text(node, 0, -1)
+    return got == text
+
+
+def click(node):
+    Atspi.Action.do_action(node, 0)
+
+
+def action_index(node, want):
+    for i in range(Atspi.Action.get_n_actions(node)):
+        if Atspi.Action.get_action_name(node, i) == want:
+            return i
+    return -1
+
+
+def location_entry(root):
+    """The chooser's path entry: the text node under the 'Location Layer'
+    (the portal's), or the focused text node.  Falls back to nothing — the
+    in-process dialog hides its entry until Ctrl+L opens it, and grabbing
+    the first text widget would hit a search entry and eat the path."""
+    cands = [n for n in nodes(root) if n.get_role_name() in ("text", "entry", "password text")]
+    for n in cands:
+        p = n.get_parent()
+        if p is not None and p.get_name() == "Location Layer":
+            return n
+    for n in cands:
+        try:
+            if n.get_state_set().contains(Atspi.StateType.FOCUSED):
+                return n
+        except Exception:
+            pass
+    return None
+
+
+def open_path_entry_with_shortcut(root):
+    """GTK's in-process dialog exposes no path entry until its Ctrl+L
+    shortcut opens it; one synthetic shortcut key is far sturdier than typing
+    or coordinates, and it is the documented way."""
+    try:
+        out = subprocess.run(
+            ["xdotool", "search", "--name", CHOOSER_TITLE],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        parts = out.stdout.split()
+        wid = parts[0] if parts else None
+        if wid is None:
+            return None
+        # A real key event to the focused window (XTEST): synthetic XSendEvent
+        # events are ignored by GTK, and --window alone would send exactly those.
+        subprocess.run(["xdotool", "windowfocus", wid], capture_output=True, timeout=10)
+        subprocess.run(["xdotool", "key", "ctrl+l"], capture_output=True, timeout=10)
+    except Exception:
+        return None
+    # The entry appears a beat after the key; poll the tree for it.
+    for _ in range(10):
+        entry = location_entry(root)
+        if entry is not None:
+            return entry
+        time.sleep(0.5)
+    return None
+
+
+def find_button(root, name):
+    for n in nodes(root):
+        if (
+            n.get_role_name() in ("button", "toggle button")
+            and (n.get_name() or "") == name
+        ):
+            return n
+    return None
+
+
+def find_label_containing(root, needle):
+    for n in nodes(root):
+        if n.get_role_name() == "label" and needle.lower() in (n.get_name() or "").lower():
+            return n
+    return None
+
+
+def die(msg):
+    print(msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "dump"
+    if cmd == "wait-app":
+        sys.exit(0 if frame() is not None else 1)
+    if cmd == "save-state":
+        f = frame()
+        b = by_role_name(f, "button", "Save") if f else None
+        if b is None:
+            print("missing")
+        else:
+            print("sensitive" if sensitive(b) else "insensitive")
+        return
+    if cmd == "click-button":
+        name = sys.argv[2]
+        f = frame()
+        b = find_button(f, name) if f else None
+        if b is None:
+            die(f"no button named {name!r}")
+        click(b)
+        return
+    if cmd == "labels":
+        f = frame()
+        if f:
+            for n in nodes(f):
+                if n.get_role_name() == "label":
+                    print(n.get_name() or "")
+        return
+    if cmd == "dump":
+        f = frame()
+        if f:
+            for n in nodes(f):
+                print(f"{n.get_role_name()} | {n.get_name()}")
+        return
+    if cmd == "chooser-ready":
+        sys.exit(0 if chooser_root(int(sys.argv[2]) if len(sys.argv) > 2 else 60) else 1)
+    if cmd == "chooser-filter":
+        root = chooser_root(0)
+        if root is None:
+            die("no chooser on the desktop")
+        combo = None
+        for n in nodes(root):
+            if n.get_role_name() in ("combo box", "push button"):
+                combo = n
+                break
+        if combo is None:
+            die("no filter combo in the chooser")
+        click(combo)
+        time.sleep(0.6)
+        want = sys.argv[2]
+        d = desktop()
+        item = None
+        for i in range(d.get_child_count()):
+            for n in nodes(d.get_child_at_index(i)):
+                if n.get_role_name() in ("menu item", "radio menu item", "check menu item") and (
+                    n.get_name() or ""
+                ) == want:
+                    item = n
+                    break
+            if item:
+                break
+        if item is None:
+            die(f"no '{want}' option in the chooser's filter menu")
+        click(item)
+        sys.exit(0)
+    if cmd == "chooser-set-path":
+        root = chooser_root()
+        if root is None:
+            die("no chooser on the desktop")
+        entry = location_entry(root)
+        if entry is None:
+            entry = open_path_entry_with_shortcut(root)
+        if entry is None:
+            die("no location entry in the chooser")
+        if not set_text(entry, sys.argv[2]):
+            die("the chooser's location entry did not take the path")
+        # Commit the path the way Enter would, so the confirm button applies
+        # the typed file and not the one on screen.
+        idx = action_index(entry, "activate")
+        if idx >= 0:
+            Atspi.Action.do_action(entry, idx)
+            time.sleep(0.5)
+        sys.exit(0)
+    if cmd == "chooser-confirm":
+        root = chooser_root(0)
+        if root is None:
+            # The location entry's activate already committed the choice;
+            # a gone chooser is a successful confirm.
+            sys.exit(0)
+        btn = find_button(root, "Open")
+        if btn is None:
+            die("no Open button in the chooser")
+        click(btn)
+        sys.exit(0)
+    if cmd == "chooser-gone":
+        for _ in range(30):
+            if chooser_root(0) is None:
+                sys.exit(0)
+            time.sleep(1)
+        sys.exit(1)
+    if cmd == "popup-ready":
+        d = desktop()
+        for _ in range(int(sys.argv[2]) if len(sys.argv) > 2 else 15):
+            for i in range(d.get_child_count()):
+                if find_label_containing(d.get_child_at_index(i), "incompatible format"):
+                    sys.exit(0)
+            time.sleep(1)
+        sys.exit(1)
+    if cmd == "popup-close":
+        d = desktop()
+        for _ in range(10):
+            for i in range(d.get_child_count()):
+                btn = find_button(d.get_child_at_index(i), "Close")
+                if btn is not None:
+                    click(btn)
+                    sys.exit(0)
+            time.sleep(0.5)
+        die("no Close button on the pop-up")
+    sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

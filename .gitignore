@@ -1,0 +1,4 @@
+/target
+*.src.rpm
+*.tar.gz
+__pycache__/

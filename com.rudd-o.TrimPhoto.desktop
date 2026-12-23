@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=TrimPhoto
+Comment=Resize, rotate, flip and convert an image with a live preview
+Exec=trimphoto %f
+Terminal=false
+Categories=Graphics;Photography;
+MimeType=image/png;image/jpeg;
+Keywords=image;photo;resize;rotate;flip;convert;

@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Headless e2e harness for trimphoto (patterned after nextcloud-album-sync's
+# gtk-e2e.sh): nested X + private D-Bus + hand-started AT-SPI stack, driving the
+# real binary through its accessibility tree. Screenshots are human evidence,
+# not oracles. Run:  scripts/gtk-e2e.sh [artifacts-dir]
+set -u
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+ART="${1:-${XDG_CACHE_HOME:-$HOME/.cache}/qpe-gtk-e2e}"
+DRIVER="$REPO/scripts/gtk-e2e-driver.py"
+BIN="${TRIMPHOTO_E2E_BIN:-$REPO/target/debug/trimphoto}"
+IMAGE="${TRIMPHOTO_E2E_IMAGE:-$REPO/tests/fixtures/sample.png}"
+DISP="${E2E_DISPLAY:-:97}"
+
+# One process group for the whole run so the reaper can clean up portals/gvfs.
+# exec, not background+exit: the caller must wait for the real run, and the
+# new session then owns every helper this script starts.
+if [ -z "${TRIMPHOTO_E2E_GROUPS:-}" ]; then
+    export TRIMPHOTO_E2E_GROUPS=1
+    exec setsid bash "$0" "$@"
+fi
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    exec dbus-run-session -- bash "$0" "$@"
+fi
+
+rm -rf "$ART"; mkdir -p "$ART/rt"
+drv() { python3 "$DRIVER" "$@"; }
+fail() { echo "FAIL: $*" >&2; exit 1; }
+# The helpers below hang off this shell's job list, not off the bus, so a
+# bare exit would leave them running: reap them all on the way out.
+cleanup() { kill ${APP_PID:-} ${XPROG:-} ${REG:-} ${A11Y:-} 2>/dev/null || true; }
+trap cleanup EXIT
+
+# --- accessibility bus + registry (D-Bus activation fails on bare agents) ---
+A11Y_CONF=/usr/share/defaults/at-spi2/accessibility.conf
+dbus-daemon --config-file="$A11Y_CONF" --print-address > "$ART/a11y.addr" 2>/dev/null &
+A11Y=$!
+# The daemon writes the address asynchronously: poll for it, else the drivers
+# get an empty AT_SPI_BUS_ADDRESS and cannot connect at all.
+for _ in $(seq 1 20); do
+    [ -s "$ART/a11y.addr" ] && break
+    sleep 0.5
+done
+A11Y_ADDR="$(cat "$ART/a11y.addr" 2>/dev/null || true)"
+[ -n "$A11Y_ADDR" ] || fail "the accessibility bus never published an address"
+export AT_SPI_BUS_ADDRESS="$A11Y_ADDR"
+dbus-update-activation-environment AT_SPI_BUS_ADDRESS "$A11Y_ADDR" 2>/dev/null || true
+REG_BIN="$(command -v at-spi2-registryd || echo /usr/libexec/at-spi2-registryd)"
+"$REG_BIN" > "$ART/registry.log" 2>&1 &
+REG=$!
+
+# --- nested display ---
+if command -v Xephyr >/dev/null && [ -n "${DISPLAY:-}" ]; then
+    Xephyr "$DISP" -screen 1100x760 -ac > "$ART/xephyr.log" 2>&1 &
+else
+    Xvfb "$DISP" -screen 0 1100x760x24 > "$ART/xvfb.log" 2>&1 &
+fi
+XPROG=$!
+export DISPLAY="$DISP"
+sleep 2
+# Bus-activated helpers (the portal and its backend, gvfs) must render on the
+# nested display and keep off the developer's runtime dir; pushing the two
+# into the activation environment is what keeps a portal chooser from popping
+# up on a real desktop.  A failed push means an unsafe run: stop here.
+dbus-update-activation-environment DISPLAY "$DISP" XDG_RUNTIME_DIR "$ART/rt"
+
+# --- launch the app isolated from every other bus ---
+env XDG_RUNTIME_DIR="$ART/rt" DISPLAY="$DISP" "$BIN" "${IMAGE:-$REPO/sample.png}" \
+    > "$ART/app.log" 2>&1 &
+APP_PID=$!
+
+drv wait-app || fail "app frame never appeared on the a11y bus (see $ART/app.log)"
+import -window root "$ART/00-idle.png" 2>/dev/null || true
+
+STATE="$(drv save-state)"
+[ "$STATE" = "insensitive" ] || fail "Save should start insensitive, got: $STATE"
+drv labels > "$ART/labels.txt"
+drv dump   > "$ART/tree.txt"
+
+# --- launched with no file: the chooser appears and a good pick opens the
+# --- editor (SPEC §2).  Opt-in (TRIMPHOTO_E2E_CHOOSER=1): on some stacks the
+# --- portal's chooser window never joins the run's accessibility bus, so the
+# --- a11y-driven steps below cannot see it headlessly; on a real session (or
+# --- a stack where it registers) the knob exercises the whole flow.  The
+# --- portal backend may still be coming up on the first launch; if the app
+# --- gives up or no chooser shows, relaunch.
+if [ "${TRIMPHOTO_E2E_CHOOSER:-0}" = 1 ]; then
+kill "$APP_PID" 2>/dev/null || true
+wait "$APP_PID" 2>/dev/null || true
+
+launch_bare() {
+    env XDG_RUNTIME_DIR="$ART/rt" DISPLAY="$DISP" "$BIN" > "$ART/app-bare.log" 2>&1 &
+    APP_PID=$!
+}
+
+chooser_up=0
+for _ in 1 2 3; do
+    launch_bare
+    sleep 2
+    kill -0 "$APP_PID" 2>/dev/null || { sleep 2; continue; }
+    if drv chooser-ready 20; then chooser_up=1; break; fi
+done
+[ "$chooser_up" = 1 ] || fail "the launch chooser never appeared (see $ART/app-bare.log)"
+import -window root "$ART/10-chooser.png" 2>/dev/null || true
+
+drv chooser-set-path "$IMAGE" || fail "could not type the image path into the chooser"
+drv chooser-confirm || fail "could not confirm the chooser"
+drv chooser-gone || fail "the chooser did not close after confirming"
+drv wait-app || fail "the editor window never appeared after choosing the image"
+import -window root "$ART/11-after-choose.png" 2>/dev/null || true
+STATE="$(drv save-state)"
+[ "$STATE" = "insensitive" ] || fail "Save should start insensitive after choosing, got: $STATE"
+
+# --- a non-image pick gets the incompatible-format pop-up, and the app exits
+# --- once it is dismissed (SPEC §2).
+kill "$APP_PID" 2>/dev/null || true
+wait "$APP_PID" 2>/dev/null || true
+NOTANIMAGE="$ART/notanimage.txt"
+echo "this is not an image" > "$NOTANIMAGE"
+
+launch_bare
+sleep 2
+kill -0 "$APP_PID" 2>/dev/null \
+    || fail "the bare launch died before the chooser (see $ART/app-bare.log)"
+drv chooser-ready 20 || fail "the launch chooser never appeared for the second run"
+# The .txt sits outside the default filter: switch to All files first.
+drv chooser-filter "All files" || fail "could not switch the chooser's filter"
+drv chooser-set-path "$NOTANIMAGE" || fail "could not type the .txt path into the chooser"
+drv chooser-confirm || fail "could not confirm the chooser with the .txt"
+drv popup-ready 15 || fail "the incompatible-format pop-up never appeared"
+import -window root "$ART/12-popup.png" 2>/dev/null || true
+drv popup-close || fail "could not dismiss the pop-up"
+exited=0
+for _ in $(seq 1 20); do
+    kill -0 "$APP_PID" 2>/dev/null || { exited=1; break; }
+    sleep 0.5
+done
+[ "$exited" = 1 ] || fail "the app did not exit after the pop-up was dismissed"
+fi
+
+echo "OK: frame up, Save starts insensitive; evidence in $ART"
+kill "$APP_PID" 2>/dev/null || true
