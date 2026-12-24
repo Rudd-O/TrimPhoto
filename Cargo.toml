@@ -1,6 +1,6 @@
 [package]
 name = "trimphoto"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Single-window GTK4/libadwaita image utility: resize, rotate/flip and convert with a live preview"
 license = "GPL-3.0-or-later"

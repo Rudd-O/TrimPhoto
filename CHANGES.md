@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-24
 
 - **More resize presets:** a popover beside 1:1/½/¼ with three fit-in-box
   presets (640×480, 1280×720, 1920×1080), labelled to the image's
