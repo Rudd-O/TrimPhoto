@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Revealing an image no longer freezes the UI:** the display-referred
+  transform and the pixel→cairo surface build moved onto the load/pipeline
+  worker; the UI thread swaps the prepared pixmap in, so the "Loading…" bar
+  to first-paint hand-off is seamless (SPEC §8).
 - **No stacked preview workers:** a burst of control changes no longer starts
   a new pipeline on top of a winding-down one — the schedule gate waits for
   both the 200 ms quiet period and the previous worker's exit — and the

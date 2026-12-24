@@ -117,23 +117,34 @@ drv wait-bar-gone 10 || fail "the progress bar outlived the successful run"
 # (TRIMPHOTO_TIMING): every pipeline start follows the last control change by
 # at least 200 ms (SPEC §8) — an oracle, not a stopwatch.
 python3 - "$ART/app-ops.log" <<'PYEOF' \
-    || fail "a pipeline started less than 200 ms after the last control change"
+    || fail "a pipeline started < 200 ms after the last control change, or populate blocked the UI"
 import re, sys
 last = None
+cur = None
 bad = []
+pop = []
 for line in open(sys.argv[1]):
-    m = re.match(r"TRIMPHOTO-TIMING (schedule|start) (\d+)", line)
+    m = re.match(r"TRIMPHOTO-TIMING (schedule|start|populate_begin|populate_end) (\d+)", line)
     if not m:
         continue
-    if m.group(1) == "schedule":
-        last = int(m.group(2))
-    elif last is not None:
-        if int(m.group(2)) - last < 200:
-            bad.append(int(m.group(2)) - last)
+    ev, ms = m.group(1), int(m.group(2))
+    if ev == "schedule":
+        last = ms
+    elif ev == "start":
+        if last is not None and ms - last < 200:
+            bad.append(ms - last)
         last = None
-print("timing oracle: every start >= 200 ms after the last control change"
-      if not bad else f"timing oracle: starts under 200 ms: {bad}")
-sys.exit(1 if bad else 0)
+    elif ev == "populate_begin":
+        cur = ms
+    elif ev == "populate_end" and cur is not None:
+        pop.append(ms - cur)
+        cur = None
+slow = [d for d in pop if d > 1000]
+print("timing oracle: every start >= 200 ms after the last control change; "
+      f"populate (UI thread) max {max(pop) if pop else -1} ms"
+      if not bad and not slow else
+      f"timing oracle: starts under 200 ms: {bad}; populate over 1000 ms: {slow}")
+sys.exit(1 if bad or slow else 0)
 PYEOF
 
 dims_before="$(identify -format '%wx%h' "$WORK/photo.png")"

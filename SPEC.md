@@ -343,6 +343,11 @@ pipeline**, recomputed whenever anything that affects it changes:
   (source unpack, premultiply, output conversion, repack); only monolithic
   library calls — the Lanczos3 resample, DEFLATE, the lcms2 transforms — run
   to completion, and they bound cancellation latency.
+- **No per-pixel work on the UI thread:** the pixel→cairo conversion — and,
+  for profiled sources, the display-referred transform — runs on the load or
+  pipeline worker; the UI thread only swaps the prepared pixmap in (a pointer
+  swap plus one draw).  Revealing a freshly loaded image or a pipeline result
+  must not block a frame callback.
 - **One worker at a time:** the gate that starts a pipeline checks both
   promises before spawning: at least 200 ms since the last control change,
   and no worker winding down (cancellation takes effect at the next stage

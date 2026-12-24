@@ -611,18 +611,24 @@ impl ZoomView {
         self.area.queue_draw();
     }
 
-    fn set_image(&self, image: &DynamicImage) {
-        let rgba = image.to_rgba8();
-        let (width, height) = rgba.dimensions();
-        let data = rgba_to_cairo_argb32(rgba.into_raw().as_slice());
-        if let Ok(surface) = cairo::ImageSurface::create_for_data(
+    /// Swap in an already-converted preview pixmap (SPEC §8): the per-pixel
+    /// conversion happened on a worker; `create_for_data` here is an O(1)
+    /// wrapper over the bytes, so showing an image never blocks a frame
+    /// callback.  `reset_view` refits the view (fresh load); false keeps the
+    /// current zoom/pan, pivoting about the image's natural centre when the
+    /// dimensions change (SPEC §8).
+    fn set_preview(&self, data: Vec<u8>, width: u32, height: u32, reset_view: bool) {
+        let Ok(surface) = cairo::ImageSurface::create_for_data(
             data,
             cairo::Format::ARgb32,
             width as i32,
             height as i32,
             (width * 4) as i32,
-        ) {
-            let mut st = self.state.borrow_mut();
+        ) else {
+            return;
+        };
+        let mut st = self.state.borrow_mut();
+        if reset_view {
             st.surface = Some(surface);
             st.width = width;
             st.height = height;
@@ -630,24 +636,7 @@ impl ZoomView {
             st.scale = 1.0;
             st.offset_x = 0.0;
             st.offset_y = 0.0;
-            self.area.queue_draw();
-        }
-    }
-
-    /// Replace the pixmap but keep the current zoom/pan transform, so a
-    /// pipeline landing doesn't jump the view (SPEC §8).
-    fn set_image_keeping_view(&self, image: &DynamicImage) {
-        let rgba = image.to_rgba8();
-        let (width, height) = rgba.dimensions();
-        let data = rgba_to_cairo_argb32(rgba.into_raw().as_slice());
-        if let Ok(surface) = cairo::ImageSurface::create_for_data(
-            data,
-            cairo::Format::ARgb32,
-            width as i32,
-            height as i32,
-            (width * 4) as i32,
-        ) {
-            let mut st = self.state.borrow_mut();
+        } else {
             let (old_w, old_h) = (st.width, st.height);
             st.surface = Some(surface);
             st.width = width;
@@ -659,8 +648,8 @@ impl ZoomView {
                 st.offset_x += st.scale * (old_w as f64 - width as f64) / 2.0;
                 st.offset_y += st.scale * (old_h as f64 - height as f64) / 2.0;
             }
-            self.area.queue_draw();
         }
+        self.area.queue_draw();
     }
 
     fn set_fit(&self) {
@@ -917,6 +906,10 @@ struct PipelineResult {
     /// Predicted file size of the save (SPEC §7), computed on the worker;
     /// `None` only if the proxy encode failed.
     estimated_size: Option<u64>,
+    /// The preview pixmap converted on the worker (SPEC §8): the poll swaps
+    /// it in on the UI thread without touching a single pixel there.  `None`
+    /// only if the conversion failed (OOM).
+    preview_data: Option<(Vec<u8>, u32, u32)>,
 }
 
 /// Runs the preview pipeline off-thread with cooperative cancellation.
@@ -1079,6 +1072,9 @@ fn perform_pipeline(
         )
     };
 
+    // The preview pixmap is converted here, on the worker (SPEC §8): the UI
+    // thread later swaps the bytes in without per-pixel work of its own.
+    let preview_data = preview_surface_data(preview.as_ref().unwrap_or(&image));
     let dimensions = image.dimensions();
     Ok(PipelineResult {
         generation: plan.generation,
@@ -1089,6 +1085,7 @@ fn perform_pipeline(
         dimensions,
         color_space,
         estimated_size,
+        preview_data,
     })
 }
 
@@ -1134,6 +1131,21 @@ unsafe extern "C" {
 }
 
 const PRIO_PROCESS: i32 = 0;
+
+/// Convert pixels to the ARGB32 bytes the preview surface wraps (SPEC §8).
+/// Pure per-pixel CPU work over the whole image: always runs on a worker
+/// (load or pipeline), never in a frame callback on the UI thread.  The
+/// surface itself is created on the UI thread from these bytes — an O(1)
+/// wrapper, since `cairo::ImageSurface` is not `Send`.
+fn preview_surface_data(image: &DynamicImage) -> Option<(Vec<u8>, u32, u32)> {
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some((
+        rgba_to_cairo_argb32(rgba.into_raw().as_slice()),
+        width,
+        height,
+    ))
+}
 
 /// Timestamped pipeline-scheduling log for the e2e oracles (the coalescing
 /// window's lower bound is measured from these lines, not from sleeps),
@@ -1362,9 +1374,19 @@ impl Controller {
                 *me.pending_job.borrow_mut() = false;
                 *me.error_active.borrow_mut() = false;
                 me.hide_error();
-                me.context
-                    .preview
-                    .set_image_keeping_view(res.preview.as_ref().unwrap_or(&res.pixels));
+                // SPEC §8: the bytes were converted on the worker; swapping
+                // them in is an O(1) surface wrap.  The fallback conversion
+                // runs only if the worker's conversion failed (OOM).
+                let (data, w, h) = match res.preview_data.clone() {
+                    Some((data, w, h)) => (data, w, h),
+                    None => {
+                        match preview_surface_data(res.preview.as_ref().unwrap_or(&res.pixels)) {
+                            Some((data, w, h)) => (data, w, h),
+                            None => return gtk::glib::ControlFlow::Break,
+                        }
+                    }
+                };
+                me.context.preview.set_preview(data, w, h, false);
                 // Estimated-size tile (SPEC §7).
                 let est = res
                     .estimated_size
@@ -2311,7 +2333,9 @@ fn start_async_load(
     toast_overlay: &ToastOverlay,
 ) {
     let uri = file.uri();
-    let shared = std::sync::Arc::new(std::sync::Mutex::new(None::<Result<LoadedSource, String>>));
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(
+        None::<Result<(LoadedSource, Option<(Vec<u8>, u32, u32)>), String>>,
+    ));
     let worker_shared = shared.clone();
 
     // The bottom bar pulses with the file's name while the decode runs
@@ -2323,7 +2347,14 @@ fn start_async_load(
     controller.busy.overlay_box.set_visible(true);
 
     std::thread::spawn(move || {
-        let result = load_from_uri(&uri);
+        // The load worker also does the display-referred conversion and the
+        // pixel→cairo surface build (SPEC §8): the UI thread only swaps the
+        // prepared pixmap in, so revealing the image never blocks the UI.
+        let result = load_from_uri(&uri).map(|source| {
+            let displayed = source.color_space.display_referred(&source.image);
+            let data = preview_surface_data(displayed.as_ref().unwrap_or(&source.image));
+            (source, data)
+        });
         *worker_shared.lock().unwrap() = Some(result);
     });
 
@@ -2337,12 +2368,14 @@ fn start_async_load(
     gtk::glib::timeout_add_local(std::time::Duration::from_millis(30), move || {
         let taken = shared.lock().unwrap().take();
         match taken {
-            Some(Ok(source)) => {
+            Some(Ok((source, surface))) => {
                 // Keep the decoded source in RAM for every later pipeline run
                 // (SPEC §8) instead of letting it drop with the load.
                 let source = std::sync::Arc::new(source);
                 *controller.source_cache.borrow_mut() = Some(source.clone());
-                populate_after_load(&controller, &source, &main_stack, &pane);
+                timing_log("populate_begin");
+                populate_after_load(&controller, &source, &main_stack, &pane, surface);
+                timing_log("populate_end");
                 controller.busy.overlay_box.set_visible(false);
             }
             Some(Err(error)) => {
@@ -2365,6 +2398,7 @@ fn populate_after_load(
     source: &LoadedSource,
     main_stack: &Stack,
     pane: &ScrolledWindow,
+    surface: Option<(Vec<u8>, u32, u32)>,
 ) {
     let context = &controller.context;
     let dimensions = source.image.dimensions();
@@ -2427,10 +2461,21 @@ fn populate_after_load(
     controller.update_crop_view();
 
     // Display-referred preview (SPEC §8): profiled sources show sRGB-converted
-    // pixels; sRGB sources show the source pixels unchanged.
-    match source.color_space.display_referred(&source.image) {
-        Some(displayed) => context.preview.set_image(&displayed),
-        None => context.preview.set_image(&source.image),
+    // pixels; sRGB sources show the source pixels unchanged.  The conversion
+    // and the cairo surface were built on the load worker; the UI thread only
+    // swaps the pixmap in (SPEC §8: revealing an image never blocks the UI).
+    match surface {
+        Some((data, w, h)) => context.preview.set_preview(data, w, h, true),
+        None => {
+            // Conversion failed on the worker (OOM): last-resort fallback
+            // converts here.
+            let displayed = source.color_space.display_referred(&source.image);
+            if let Some((data, w, h)) =
+                preview_surface_data(displayed.as_ref().unwrap_or(&source.image))
+            {
+                context.preview.set_preview(data, w, h, true);
+            }
+        }
     }
     main_stack.set_visible_child_name("image");
     context.window_title.set_subtitle(&subtitle_for(dimensions));
