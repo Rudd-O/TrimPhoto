@@ -76,7 +76,9 @@ uninstall:
 		&& update-desktop-database -q $(datadir)/applications || true
 
 # Reproducible app screenshot: brings up a throwaway nested X server, shoots
-# the window, tears it down. See doc/Development.md for the lore.
+# the window, tears it down. See doc/Development.md for the lore.  Per
+# AGENTS.md the preview photo is the cute dog.
+SHOT_IMAGE ?= $(HOME)/Downloads/Cute_dog.jpg
 screenshot:
 	$(CARGO_RUST) build
-	TRIMPHOTO_SHOT_OPS=1 scripts/screenshot.sh doc/screenshot.png
+	TRIMPHOTO_SHOT_OPS=1 scripts/screenshot.sh doc/screenshot.png $(SHOT_IMAGE)
