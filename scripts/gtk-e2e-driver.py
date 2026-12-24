@@ -8,7 +8,7 @@ name; enabled/disabled is the SENSITIVE state, which is theme-independent.
 Commands: wait-app | save-state | wait-save-state | click-button | labels |
           dump | toast-ready | chooser-ready | chooser-filter |
           chooser-set-path | chooser-confirm | chooser-gone | popup-ready |
-          popup-close | apps | wait-pane-ready | bar-state | wait-bar |
+          popup-close | apps | bounds | wait-pane-ready | bar-state | wait-bar |
           wait-bar-gone | bar-watch
 """
 import os
@@ -207,10 +207,30 @@ def find_label_containing(root, needle):
     return None
 
 
+def _in_button(n):
+    """True when the node sits inside a button or toggle button.  Bar
+    labels must never be identified by a button's own text: a MenuButton
+    labelled with a trailing ellipsis would otherwise masquerade as the
+    progress bar (SPEC §8) forever."""
+    p = n.get_parent()
+    while p is not None:
+        try:
+            if p.get_role_name() in ("button", "toggle button"):
+                return True
+        except Exception:
+            pass
+        try:
+            p = p.get_parent()
+        except Exception:
+            p = None
+    return False
+
+
 def bar_label(root):
     """The progress bar's label (SPEC §8): a SHOWING label ending in the
-    ellipsis the bar's stage / state labels carry.  None when the bar is
-    hidden — visibility is the SHOWING state, which is theme-independent."""
+    ellipsis the bar's stage / state labels carry, and not owned by a
+    button.  None when the bar is hidden — visibility is the SHOWING
+    state, which is theme-independent."""
     if root is None:
         return None
     for n in nodes(root):
@@ -218,7 +238,11 @@ def bar_label(root):
             if n.get_role_name() != "label":
                 continue
             name = n.get_name() or ""
-            if name.endswith("…") and n.get_state_set().contains(Atspi.StateType.SHOWING):
+            if (
+                name.endswith("…")
+                and n.get_state_set().contains(Atspi.StateType.SHOWING)
+                and not _in_button(n)
+            ):
                 return name
         except Exception:
             continue
@@ -346,6 +370,30 @@ def main():
             die(f"no button named {name!r}")
         click(b)
         return
+    if cmd == "bounds":
+        # Screen-space extents of the first node with the given role/name:
+        # for widgets whose a11y action is a no-op (a MenuButton's outer
+        # node, say) the tests click these coordinates with xdotool instead.
+        role = sys.argv[2]
+        name = sys.argv[3]
+        f = frame()
+        for n in nodes(f) if f is not None else []:
+            try:
+                if n.get_role_name() == role and (n.get_name() or "") == name:
+                    # Window-relative: on a WM-less nested display the SCREEN
+                    # extents come back zero-origin, the window's do not.
+                    # Callers add the window's own origin before clicking.
+                    rect = n.get_extents(Atspi.CoordType.WINDOW)
+                    # Unallocated wrapper nodes report empty extents; the
+                    # allocated sibling (e.g. a MenuButton's inner toggle)
+                    # is the one a pointer click can actually hit.
+                    if rect.width <= 0 or rect.height <= 0:
+                        continue
+                    print(f"{rect.x} {rect.y} {rect.width} {rect.height}")
+                    sys.exit(0)
+            except Exception:
+                continue
+        die(f"no {role} named {name!r}")
     if cmd == "labels":
         f = frame()
         if f:

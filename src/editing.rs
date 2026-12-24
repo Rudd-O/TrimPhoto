@@ -158,6 +158,44 @@ impl std::io::Write for ProgressSink<'_> {
     }
 }
 
+/// Target dimensions for the "More" fit-in-box presets (SPEC §3).
+/// `long`/`short` are the activated box's two numbers.  With proportions
+/// kept the image **shrinks** (never grows) into the box oriented to the
+/// image's aspect; without, the spinners take the box's numbers exactly in
+/// the image's orientation (a square base follows the landscape reading).
+pub fn fit_preset_target(
+    base_w: u32,
+    base_h: u32,
+    long: u32,
+    short: u32,
+    keep_proportions: bool,
+) -> (u32, u32) {
+    if base_w == 0 || base_h == 0 {
+        return (base_w, base_h);
+    }
+    let exact = |v: u32| v.clamp(1, 20000);
+    if !keep_proportions {
+        return if base_w >= base_h {
+            (exact(long), exact(short))
+        } else {
+            (exact(short), exact(long))
+        };
+    }
+    let (bw, bh) = if base_w >= base_h {
+        (long, short)
+    } else {
+        (short, long)
+    };
+    let scale = (f64::from(bw) / f64::from(base_w))
+        .min(f64::from(bh) / f64::from(base_h))
+        .min(1.0);
+    let round = |v: f64| (v.round() as u32).clamp(1, 20000);
+    (
+        round(f64::from(base_w) * scale),
+        round(f64::from(base_h) * scale),
+    )
+}
+
 /// Humanized byte count for the estimated-size tile (SPEC §7): integer bytes
 /// under 1 KiB, two decimals with binary units above — `789 bytes`,
 /// `456.78 KiB`, `12.34 MiB`.
@@ -1326,6 +1364,23 @@ mod tests {
         let est = estimate_encoded_size(&small, ImageFormat::Jpeg, 90).expect("estimate");
         let real = encode_image(&small, ImageFormat::Jpeg, 90).unwrap().len() as u64;
         assert_eq!(est, real, "small-image estimate is the exact encode");
+    }
+
+    #[test]
+    fn fit_preset_targets_follow_the_spec_matrix() {
+        use super::fit_preset_target as f;
+        // proportions off: the exact box, in the image's orientation
+        assert_eq!(f(3000, 2000, 640, 480, false), (640, 480));
+        assert_eq!(f(2000, 3000, 640, 480, false), (480, 640));
+        assert_eq!(f(1000, 1000, 640, 480, false), (640, 480));
+        // proportions on: shrink-only fit into the oriented box
+        assert_eq!(f(3000, 2000, 640, 480, true), (640, 427));
+        assert_eq!(f(2000, 3000, 640, 480, true), (427, 640));
+        assert_eq!(f(1000, 1000, 640, 480, true), (480, 480));
+        // already inside the box: untouched with proportions on
+        assert_eq!(f(400, 300, 640, 480, true), (400, 300));
+        // …but the exact box still applies with proportions off
+        assert_eq!(f(400, 300, 640, 480, false), (640, 480));
     }
 
     #[test]

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use trimphoto::color::{ImageColorSpace, embed_color_profile};
 use trimphoto::editing::{
     EditResult, PinchZoomTracker, clamped_crop_insets, crop_image, encode_image,
-    encode_image_streaming, estimate_encoded_size, flip_image, humanize_bytes,
+    encode_image_streaming, estimate_encoded_size, fit_preset_target, flip_image, humanize_bytes,
     jpeg_quality_from_bytes, load_image_from_bytes, resize_image_managed,
     rgba_to_cairo_argb32_managed, rotate_image,
 };
@@ -2773,6 +2773,68 @@ fn build_resize_operation(
         });
         preset_box.append(&button);
     }
+    // More: the fit-in-box presets in a popover, labels oriented to the
+    // effective base's aspect (SPEC §3).  Picking one sets both spinners
+    // under the updating guard (as the quick presets do); the rows' value
+    // notify schedules the pipeline and re-gates Save.
+    // MenuButton natively parents its popover: in GTK4 a popover attaches
+    // through widget parentage and the parent must present it, which
+    // GtkMenuButton does for us (a plain Button would need a subclass).
+    let more_button = gtk::MenuButton::new();
+    // Not "More…": the MenuButton draws its own dropdown arrow, and a
+    // trailing ellipsis would collide with the progress bar's stage labels
+    // (SPEC §8), which the e2e lane identifies by that suffix.
+    more_button.set_label("More");
+    more_button.set_tooltip_text(Some("More fit-to-size presets"));
+    let popover = gtk::Popover::new();
+    let pop_box = gtk::Box::new(Orientation::Vertical, 6);
+    pop_box.set_margin_top(12);
+    pop_box.set_margin_bottom(12);
+    pop_box.set_margin_start(12);
+    pop_box.set_margin_end(12);
+    let boxes = [(640u32, 480u32), (1280, 720), (1920, 1080)];
+    let mut pop_buttons: Vec<gtk::Button> = Vec::new();
+    for (long, short) in boxes {
+        let button = gtk::Button::with_label("");
+        button.connect_clicked({
+            let width_row_p = width_row.clone();
+            let height_row_p = height_row.clone();
+            let updating_p = updating.clone();
+            let baseline_p = baseline.clone();
+            let linked_p = linked.clone();
+            let popover_p = popover.clone();
+            move |_| {
+                let (base_w, base_h) = *baseline_p.borrow();
+                let (w, h) = fit_preset_target(base_w, base_h, long, short, *linked_p.borrow());
+                *updating_p.borrow_mut() = true;
+                width_row_p.set_value(f64::from(w));
+                height_row_p.set_value(f64::from(h));
+                *updating_p.borrow_mut() = false;
+                popover_p.popdown();
+            }
+        });
+        pop_box.append(&button);
+        pop_buttons.push(button);
+    }
+    popover.set_child(Some(&pop_box));
+    more_button.set_popover(Some(&popover));
+    // Labels follow the effective base's orientation at open time.
+    popover.connect_show({
+        let baseline_p = baseline.clone();
+        move |_| {
+            let (w, h) = *baseline_p.borrow();
+            let landscape = w >= h;
+            for (button, (long, short)) in pop_buttons.iter().zip(boxes) {
+                let (a, b) = if landscape {
+                    (long, short)
+                } else {
+                    (short, long)
+                };
+                button.set_label(&format!("{a}×{b}"));
+            }
+        }
+    });
+    preset_box.append(&more_button);
     preset_row.set_child(Some(&preset_box));
 
     row.add_row(&width_row);

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **More resize presets:** a popover beside 1:1/½/¼ with three fit-in-box
+  presets (640×480, 1280×720, 1920×1080), labelled to the image's
+  orientation; with proportions on the image shrinks (never grows) into the
+  oriented box, with proportions off the box's numbers apply exactly
+  (SPEC §3).
+
 ## 0.1.0 — 2026-12-24
 
 - **The Saving… bar no longer sits still during the encode:** the encode

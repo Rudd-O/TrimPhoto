@@ -312,6 +312,56 @@ dims_sup="$(identify -format '%wx%h' "$SUP/photo.jpg")"
     || fail "the supersession run saved $dims_sup instead of $dims_sup_before: a stale 90° result won"
 import -window root "$ART/25-superseded.png" 2>/dev/null || true
 
+# --- More… fit-in-box presets (SPEC §3): open the popover with a real
+# --- pointer click at the widget's a11y bounds (a MenuButton's outer a11y
+# --- node carries no actionable action, and the WINDOW extents are the
+# --- reliable ones on a WM-less display), pick 1280×720, save, and the
+# --- file on disk is the oracle: proportions are on by default, so a
+# --- 3000x2000 base shrink-fits to (1080, 720).
+kill "$APP_PID" 2>/dev/null || true
+wait "$APP_PID" 2>/dev/null || true
+MP="$ART/morepresets"
+mkdir -p "$MP"
+magick -size 3000x2000 plasma:fractal "$MP/photo.png"
+env XDG_RUNTIME_DIR="$ART/rt" DISPLAY="$DISP" "$BIN" "$MP/photo.png" \
+    > "$ART/app-more.log" 2>&1 &
+APP_PID=$!
+drv wait-app || fail "the editor window never appeared for the More… run (see $ART/app-more.log)"
+drv wait-pane-ready 30 || fail "the load never populated the pane before the More… run clicked"
+WID=$(xdotool search --pid "$APP_PID" --name "" 2>/dev/null | head -1)
+[ -n "$WID" ] || fail "no window id for the More… run"
+eval "$(xdotool getwindowgeometry --shell "$WID" 2>/dev/null)"
+if read -r BX BY BW BH < <(drv bounds button "More"); then
+    xdotool mousemove --sync $((X + BX + BW / 2)) $((Y + BY + BH / 2)) click 1
+else
+    fail "the More… button's bounds never came up"
+fi
+# The popover's items join the same a11y tree; wait for them, then pick.
+for _ in $(seq 1 40); do
+    drv dump 2>/dev/null | grep -q "button | 1280×720$" && break
+    sleep 0.1
+done
+drv dump 2>/dev/null | grep -q "button | 1280×720$" \
+    || fail "the More… popover never showed its fit-in-box items"
+if read -r PX PY PW PH < <(drv bounds button "1280×720"); then
+    xdotool mousemove --sync $((X + PX + PW / 2)) $((Y + PY + PH / 2)) click 1
+else
+    fail "the 1280×720 item's bounds never came up"
+fi
+drv wait-save-state sensitive 30 || fail "Save never enabled after the More… preset"
+dims_mp_before="$(identify -format '%wx%h' "$MP/photo.png")"
+drv click-button "Save" || fail "could not click Save after the More… preset"
+landed=0
+for _ in $(seq 1 60); do
+    [ "$(identify -format '%wx%h' "$MP/photo.png" 2>/dev/null)" != "$dims_mp_before" ] && { landed=1; break; }
+    sleep 0.5
+done
+[ "$landed" = 1 ] || fail "the More… preset's save never landed on disk"
+dims_mp="$(identify -format '%wx%h' "$MP/photo.png")"
+[ "$dims_mp" = "1080x720" ] \
+    || fail "the More… preset saved $dims_mp instead of the shrink-fit 1080x720"
+import -window root "$ART/26-more-presets.png" 2>/dev/null || true
+
 # --- launched with no file: the chooser appears and a good pick opens the
 # --- editor (SPEC §2).  Opt-in (TRIMPHOTO_E2E_CHOOSER=1): on some stacks the
 # --- portal's chooser window never joins the run's accessibility bus, so the
@@ -373,5 +423,5 @@ done
 [ "$exited" = 1 ] || fail "the app did not exit after the pop-up was dismissed"
 fi
 
-echo "OK: frame up, Save gating, bar + timing oracles, rotate+save round-trip, read-only error path, close-while-pipeline exit, supersession; evidence in $ART"
+echo "OK: frame up, Save gating, bar + timing oracles, rotate+save round-trip, read-only error path, close-while-pipeline exit, supersession, More… presets; evidence in $ART"
 kill "$APP_PID" 2>/dev/null || true

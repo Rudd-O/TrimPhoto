@@ -1,30 +1,5 @@
 # To-do items
 
-## More (and intelligent) resize presets
-
-There is room for a More... button next to the three preset sizes for resize.
-
-We need a popover that appears after activating the More... button which shows:
-
-* Fit in 640x480
-* Fit in 720p
-* Fit in 1080p
-
-(first is vga, second is 1280x720 and third is 1920x1080)
-
-Perhaps the labels should be more honestly written.  If the image is wider than tall, they should just say 640x480, 1280x720 and 1920x1080.  If the image is taller than it is wide, they should just say 480x640, 720x1280 and 1080x1920.  The why of this paragraph will become clear in an instant.
-
-The presets should do the following:
-
-* IF "keep proportions" is disabled:
-  * if the image is wider than it is tall: set the width to the larger of the two preset numbers, and the height to the smaller of the two preset numbers
-  * if the image is taller than it is wide: set the height to the larger of the two preset numbers, and the height to the smaller of the two preset numbers
-
-* If "keep proportions" is enabled:
-  * reduce both the height and the width of the image until the image fits in the bounding box given by the two values of the activated dimension preset, while keeping proportions
-  * importantly, if the image is taller than it is wide, you must reverse the numbers in the activated dimension preset before doing the calculation (so that portrait images fit in e.g. 1080x1920 instead of 1920x1080)
-
-As usual spec the change before implementing.
 
 ## Reimplement the preview display on GNOME's color-managed stack (Option C; blocked on the toolkit)
 

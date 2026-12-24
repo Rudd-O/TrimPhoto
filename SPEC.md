@@ -136,6 +136,25 @@ operates on the cropped region).
   sets width/height to that fraction of the effective base size (the cropped
   size while insets are set), for quick reductions without typing. **1:1** is
   Resize's reset: it puts both spinners back on the effective base.
+- a **More** button (menu-style, with its own dropdown arrow) at the end of
+  the preset row opens a popover with three
+  **fit-in-box** presets — 640×480 (VGA), 1280×720 and 1920×1080 — whose
+  labels follow the image's orientation: landscape bases (width ≥ height)
+  read **640×480**, **1280×720**, **1920×1080**; portrait bases read
+  **480×640**, **720×1280**, **1080×1920** (a square base takes the landscape
+  reading — a square fits either box to the same result). The box applies to
+  the **effective base** (the cropped size), like every resize control, and
+  behaves per *Keep proportions*:
+  - **off:** the spinners take the box's two numbers exactly, in the image's
+    orientation — landscape: width the larger number, height the smaller;
+    portrait: height the larger, width the smaller.
+  - **on:** both dimensions **shrink** (never grow) until the image fits the
+    box oriented to the image — a portrait base fits the swapped box, so a
+    portrait image lands inside e.g. 1080×1920 rather than 1920×1080 —
+    keeping the current proportions; an image already inside the box is
+    left as it is.
+  As with every resize control, picking a preset schedules the preview
+  pipeline and Save gates on its success (§4/§8).
 - resizing overwrites the source in place and preserves the source format.
 - **Color-accurate resampling (must):** the resampling filter mixes pixel
   values in **linear light**, never in gamma-encoded sRGB: each channel is
