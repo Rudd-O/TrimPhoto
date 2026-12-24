@@ -83,10 +83,18 @@ drv dump   > "$ART/tree.txt"
 # --- swap — the toast and the screenshots are supporting evidence.
 WORK="$ART/work"
 mkdir -p "$WORK"
-cp "$IMAGE" "$WORK/photo.png"
+# The ops working copy: a synthesized 3000x2000 frame unless a fixture was
+# chosen — the rotate pipeline must comfortably outlast the gaps between the
+# state checks below, or the bar/gating oracles sample an already-finished
+# run and the promises look broken when they are not.
+if [ -n "${TRIMPHOTO_E2E_IMAGE:-}" ]; then
+    cp "$IMAGE" "$WORK/photo.png"
+else
+    magick -size 3000x2000 plasma:fractal "$WORK/photo.png"
+fi
 kill "$APP_PID" 2>/dev/null || true
 wait "$APP_PID" 2>/dev/null || true
-env XDG_RUNTIME_DIR="$ART/rt" DISPLAY="$DISP" "$BIN" "$WORK/photo.png" \
+env XDG_RUNTIME_DIR="$ART/rt" DISPLAY="$DISP" TRIMPHOTO_TIMING=1 "$BIN" "$WORK/photo.png" \
     > "$ART/app-ops.log" 2>&1 &
 APP_PID=$!
 drv wait-app || fail "the editor window never appeared for the ops run (see $ART/app-ops.log)"
@@ -94,15 +102,59 @@ drv wait-app || fail "the editor window never appeared for the ops run (see $ART
     || fail "Save should start insensitive with no operation selected"
 
 # Selecting an operation (Rotate 90°) arms the pipeline; Save gates on once
-# the run lands (150 ms coalescing + worker + poll — hence a wait, not a sleep).
+# the run lands (200 ms coalescing + worker + poll — hence a wait, not a
+# sleep).  The bar itself is an oracle too: it appears in the a11y tree as a
+# SHOWING label, and Save must stay insensitive while it runs.
 drv click-button "90°" || fail "could not click the 90° rotate button"
-drv wait-save-state sensitive 30 || fail "Save never enabled after selecting a rotation"
+drv wait-bar "…" 30 || fail "the progress bar never appeared after selecting a rotation"
+[ "$(drv save-state)" = "insensitive" ] \
+    || fail "Save must stay insensitive while the progress bar runs"
 import -window root "$ART/20-rotate-selected.png" 2>/dev/null || true
+drv wait-save-state sensitive 30 || fail "Save never enabled after selecting a rotation"
+drv wait-bar-gone 10 || fail "the progress bar outlived the successful run"
+
+# The coalescing window's lower bound, measured from the app's own timing log
+# (TRIMPHOTO_TIMING): every pipeline start follows the last control change by
+# at least 200 ms (SPEC §8) — an oracle, not a stopwatch.
+python3 - "$ART/app-ops.log" <<'PYEOF' \
+    || fail "a pipeline started less than 200 ms after the last control change"
+import re, sys
+last = None
+bad = []
+for line in open(sys.argv[1]):
+    m = re.match(r"TRIMPHOTO-TIMING (schedule|start) (\d+)", line)
+    if not m:
+        continue
+    if m.group(1) == "schedule":
+        last = int(m.group(2))
+    elif last is not None:
+        if int(m.group(2)) - last < 200:
+            bad.append(int(m.group(2)) - last)
+        last = None
+print("timing oracle: every start >= 200 ms after the last control change"
+      if not bad else f"timing oracle: starts under 200 ms: {bad}")
+sys.exit(1 if bad else 0)
+PYEOF
 
 dims_before="$(identify -format '%wx%h' "$WORK/photo.png")"
 w="${dims_before%x*}"; h="${dims_before#*x}"
 dims_want="${h}x${w}"   # a 90° rotation swaps width and height
 drv click-button "Save" || fail "could not click Save"
+# The determinate bar (SPEC §8): it appears the moment the commit worker
+# begins and spans encode + write off the UI thread.  An a11y query answering
+# while the bar runs is the oracle for "the main thread is not blocked".  The
+# bar window can be shorter than the poll on a trivially fast encode — the
+# file on disk below is the hard oracle, the bar supporting evidence.
+bar_seen=0
+drv wait-bar "saving…" 20 && bar_seen=1
+if [ "$bar_seen" = 1 ]; then
+    # `timeout` execs from PATH, so it cannot run the drv shell function:
+    # the driver script directly.  A blocked UI thread stalls the a11y query
+    # and the timeout fires.
+    [ "$(timeout 10 python3 "$DRIVER" save-state)" = "insensitive" ] \
+        || fail "the UI thread was blocked during the commit, or Save gated wrong"
+    import -window root "$ART/21-saving.png" 2>/dev/null || true
+fi
 # In-place save of the opened file never prompts (SPEC §4); wait for the bytes
 # to actually land on disk.
 saved=0
@@ -114,6 +166,9 @@ done
 [ "$saved" = 1 ] || fail "the rotated image never landed on disk (stuck at $dims_before)"
 [ "$dims_after" = "$dims_want" ] \
     || fail "unexpected saved dimensions: $dims_after (expected $dims_want)"
+if [ "$bar_seen" = 0 ]; then
+    echo "note: the Saving… bar window was shorter than the poll on this build; file oracle passed"
+fi
 drv toast-ready "Saved" 10 \
     || echo "note: the Saved toast was not visible on the a11y bus (file oracle passed)"
 import -window root "$ART/21-saved.png" 2>/dev/null || true
@@ -217,5 +272,5 @@ done
 [ "$exited" = 1 ] || fail "the app did not exit after the pop-up was dismissed"
 fi
 
-echo "OK: frame up, Save gating, rotate+save round-trip, read-only error path; evidence in $ART"
+echo "OK: frame up, Save gating, bar + timing oracles, rotate+save round-trip, read-only error path; evidence in $ART"
 kill "$APP_PID" 2>/dev/null || true

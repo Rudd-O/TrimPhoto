@@ -8,7 +8,7 @@ name; enabled/disabled is the SENSITIVE state, which is theme-independent.
 Commands: wait-app | save-state | wait-save-state | click-button | labels |
           dump | toast-ready | chooser-ready | chooser-filter |
           chooser-set-path | chooser-confirm | chooser-gone | popup-ready |
-          popup-close
+          popup-close | bar-state | wait-bar | bar-watch
 """
 import os
 import subprocess
@@ -178,6 +178,20 @@ def find_label_containing(root, needle):
     return None
 
 
+def bar_label(root):
+    """The progress bar's label (SPEC §8): a SHOWING label ending in the
+    ellipsis the bar's stage / state labels carry.  None when the bar is
+    hidden — visibility is the SHOWING state, which is theme-independent."""
+    if root is None:
+        return None
+    for n in nodes(root):
+        if n.get_role_name() == "label":
+            name = n.get_name() or ""
+            if name.endswith("…") and n.get_state_set().contains(Atspi.StateType.SHOWING):
+                return name
+    return None
+
+
 def die(msg):
     print(msg, file=sys.stderr)
     sys.exit(1)
@@ -197,7 +211,7 @@ def main():
         return
     if cmd == "wait-save-state":
         # Poll until the Save button reaches the wanted sensitivity (the
-        # preview pipeline + 150 ms coalescing window sit between a control
+        # preview pipeline + 200 ms coalescing window sit between a control
         # change and the gating update, so a fixed sleep is a race).
         want = sys.argv[2]
         timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 30.0
@@ -224,6 +238,40 @@ def main():
                     sys.exit(0)
             time.sleep(0.25)
         die(f"no toast/label containing {needle!r} appeared")
+    if cmd == "bar-state":
+        print(bar_label(frame()) or "hidden")
+        return
+    if cmd == "wait-bar":
+        # Poll until a SHOWING bar label containing the needle appears: the
+        # bar's own a11y state is the oracle, not a sleep.
+        needle = sys.argv[2].lower()
+        timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 15.0
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            lbl = bar_label(frame())
+            if lbl and needle in lbl.lower():
+                sys.exit(0)
+            time.sleep(0.05)
+        die(f"the progress bar label {needle!r} never appeared")
+    if cmd == "wait-bar-gone":
+        timeout = float(sys.argv[2]) if len(sys.argv) > 2 else 15.0
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if bar_label(frame()) is None:
+                sys.exit(0)
+            time.sleep(0.05)
+        die("the progress bar never hid")
+    if cmd == "bar-watch":
+        # Sample the bar every 50 ms for N seconds, one line per sample: lets
+        # the shell assert what the bar did across a control change without
+        # guessing timings.
+        seconds = float(sys.argv[2]) if len(sys.argv) > 2 else 1.0
+        deadline = time.time() + seconds
+        while True:
+            print(bar_label(frame()) or "hidden", flush=True)
+            if time.time() >= deadline:
+                sys.exit(0)
+            time.sleep(0.05)
     if cmd == "click-button":
         name = sys.argv[2]
         f = frame()
