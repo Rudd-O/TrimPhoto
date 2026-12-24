@@ -1,0 +1,16 @@
+[package]
+name = "lcms2"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Vendored minimal Rust bindings for the Little CMS 2 C library (SPEC §11 exception: the crates.io lcms bindings are not packaged for Fedora, so TrimPhoto vendors its own thin FFI layer; the C library itself is the system lcms2, MIT-style licensed)"
+
+# Thin FFI + safe wrappers over the subset of lcms2 that TrimPhoto's colour
+# management needs: profile open/create/save, transforms between an ICC
+# profile and linear-light XYZ floats, and tone-curve construction.
+# links = "lcms2" makes cargo link the system library once.
+links = "lcms2"
+
+[lib]
+name = "lcms2"
+path = "src/lib.rs"

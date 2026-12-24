@@ -50,6 +50,14 @@ without discussion.
 - The command-line path is unchanged: a first argument opens straight into
   the editor, and a load failure there is a toast (§5), not the pop-up.
 - Loading is **asynchronous** (see §5); the window must not block on decode.
+- **Colour space detection (must):** when a file is opened its colour space is
+  detected from the file itself — a JPEG `APP2 ICC_PROFILE` segment or a PNG
+  `iCCP` chunk carries an ICC profile; a JPEG without one falls back to its
+  EXIF `ColorSpace` tag (1 = sRGB, 2 = Adobe RGB; 65535/missing = uncalibrated,
+  sRGB assumed); a file with no profile at all is treated as **sRGB** (the PNG
+  specification's default; for JPEG the long-standing convention). The
+  detected space travels with the decoded source for the whole session
+  (§8, §10).
 
 ## 3. Operations
 
@@ -140,6 +148,12 @@ operates on the cropped region).
   byte. The rationale and the measured behaviour live in
   `doc/ColorFidelity.md`; the preview-side rule is §8's colour-fidelity
   bullet.
+- **Wide-gamut sources (must):** when the source carries an ICC profile (§2),
+  the decode/encode pair is that profile's own — lcms2 transforms the samples
+  to linear light *in the file's primaries* before the filter runs and back
+  after — so resampling a Display P3 or Adobe RGB image is exactly as correct
+  as it is for sRGB. Profile-free sources keep the byte-identical sRGB fast
+  path above: no lcms handles are created and their behaviour cannot change.
 
 ### Rotate / Flip
 
@@ -215,6 +229,12 @@ Ordered **after** Resize, never before, and as **two separate operations**:
   Both are GActions (`app.save`, `app.save-as`); the Apply / Save as buttons
   mirror the actions' enabled state, so the accelerator is insensitive exactly
   when the button is.
+- **Colour profile preservation (must):** a saved file carries the colour
+  space it was opened with: the source's ICC profile is re-embedded in the
+  output — JPEG `APP2 ICC_PROFILE` segments, PNG `iCCP` chunk — whether the
+  bytes come from the pipeline's encoded result or a fresh re-encode, and
+  whatever the output format is. A source with no profile saves without one
+  (its sRGB assumption is unchanged).
 
 ## 5. Asynchronous load UX
 
@@ -338,6 +358,18 @@ pipeline**, recomputed whenever anything that affects it changes:
   must be converted to that layout before upload. Feeding RGBA order straight
   through swaps red and blue on screen; the conversion lives in
   `rgba_to_cairo_argb32` and is unit-tested.
+- **Colour fidelity, display-referred preview (must):** the cairo surface is
+  display-referred — it shows sRGB. For a profiled source the worker converts
+  the preview pixels from the file's colour space to sRGB (lcms2, perceptual
+  intent: out-of-gamut colours are compressed into the display gamut, not
+  hard-clipped) **before** upload, on the worker thread; sRGB sources skip the
+  conversion and keep the byte-identical path. The commit path is unaffected:
+  saved pixels stay in the file's own colour space (§4). This conversion is
+  the display-referred fallback of the agreed Option B; a colour-state-
+  carrying GL carrier (GDK 4.16+ `GdkGLTextureBuilder`/`GdkColorState`) is
+  not reachable through gtk4-rs 0.11.5's bindings — the capability probe in
+  `src/display.rs` reports that — and the carrier work is tracked in
+  TODO.md together with the Option-C reimplementation.
 - **Commit progress:** saving (Apply / Save as) writes the *previewed* result;
   its write stage reports real progress (`bytes_written / total`, via a chunked
   GIO output stream — `File::replace` + `write_all` in 256 KiB chunks, then
@@ -397,6 +429,16 @@ button, `Ctrl+Q`, the session manager, or `gtk_application_quit` — are
 - JPEG quality detection reads only the DQT marker — no decoding or
   re-encoding; PNG encodes at a fixed maximum effort (SPEC §7), so nothing is
   estimated for it at all.
+- **Colour management uses lcms2** (Little CMS 2) through vendored Rust
+  bindings in `vendor/lcms2` — a §11 exception. Profile detection (JPEG
+  `APP2 ICC_PROFILE` segment reassembly, PNG `iCCP` zlib inflate via
+  `miniz_oxide`, EXIF `ColorSpace` fallback) and profile re-embedding (JPEG
+  segment splice after SOI, PNG `iCCP` chunk with hand-rolled CRC32) live in
+  `src/color.rs`. The transforms run source-profile ↔ a virtual profile
+  carrying the same primaries with an identity transfer curve — i.e. 16-bit
+  linear light in the file's own primaries — with lcms2 owning all
+  transfer-function and white-point bookkeeping; the display-referred preview
+  conversion (§8) is a separate perceptual-intent transform to sRGB.
 
 ## 11. Rust technicalia
 
@@ -419,6 +461,15 @@ be listed under this section.
   GEGL offers is captured natively instead (linear-light resampling, §3 /
   §8). The full evaluation and the criteria for revisiting the decision live
   in `doc/GEGL.md`.
+- **lcms2 bindings — vendored in-tree (exception granted 2026-12).** The
+  crates.io lcms bindings are not packaged for Fedora, and TrimPhoto needs
+  real colour management (ICC profiles: primaries + transfer functions) for
+  wide-gamut sources (§2, §3, §8, §10), so the project vendors its own thin
+  FFI layer — `vendor/lcms2`, a path dependency — over the *system* lcms2
+  library (Fedora: `lcms2-devel` at build time, `lcms2` at runtime;
+  MIT-style licence, dynamically linked). Only the surface TrimPhoto uses is
+  bound: profile open/create/save/read-tag, transforms, and tone-curve
+  construction.
 
 ## 12. Out of scope / non-goals
 
@@ -443,4 +494,6 @@ added without revisiting this spec:
   or offers a permissive option inside a multiple license. The GTK4 /
   libadwaita Rust bindings are MIT; the system GTK4 / libadwaita libraries
   they link against dynamically are LGPL-2.1-or-later, which is compatible.
-  Nothing in the tree is GPL-2.0-only or AGPL.
+  The colour-management library lcms2 is MIT-style licensed; the vendored
+  `vendor/lcms2` bindings are project code (GPL-3.0-or-later, like the rest
+  of the tree). Nothing in the tree is GPL-2.0-only or AGPL.

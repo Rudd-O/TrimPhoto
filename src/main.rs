@@ -17,9 +17,10 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use trimphoto::color::{ImageColorSpace, embed_color_profile};
 use trimphoto::editing::{
     EditResult, PinchZoomTracker, clamped_crop_insets, crop_image, encode_image, flip_image,
-    jpeg_quality_from_bytes, load_image_from_bytes, resize_image, rgba_to_cairo_argb32,
+    jpeg_quality_from_bytes, load_image_from_bytes, resize_image_managed, rgba_to_cairo_argb32,
     rotate_image,
 };
 
@@ -113,12 +114,16 @@ fn main() -> gtk::glib::ExitCode {
     application.run()
 }
 
-/// A decoded image plus the bytes and format it came from, so the Convert
-/// sliders can be seeded from the source's own encoding settings.
+/// A decoded image plus the bytes, format and detected colour space it came
+/// from, so the Convert sliders can be seeded from the source's own encoding
+/// settings and the pipeline can colour-manage (SPEC §2).
 struct LoadedSource {
     image: DynamicImage,
     format: ImageFormat,
     bytes: Vec<u8>,
+    /// The source's colour space, detected once at open (SPEC §2): it
+    /// travels with the decoded source for the whole session.
+    color_space: ImageColorSpace,
 }
 
 fn load_image_file(file: &File) -> EditResult<LoadedSource> {
@@ -127,10 +132,12 @@ fn load_image_file(file: &File) -> EditResult<LoadedSource> {
         .load_contents(Some(&cancellable))
         .map_err(|error| error.to_string())?;
     let (image, format) = load_image_from_bytes(&contents)?;
+    let color_space = ImageColorSpace::detect(&contents, format);
     Ok(LoadedSource {
         image,
         format,
         bytes: contents.to_vec(),
+        color_space,
     })
 }
 
@@ -895,17 +902,24 @@ struct PipelinePlan {
 struct PipelineResult {
     /// Which run produced this; a poll only accepts its own run's result.
     generation: u64,
-    /// Post-operation, pre-encode pixels; used to re-encode if the save format
-    /// differs from the format the preview was encoded in.
+    /// Post-operation, pre-encode pixels **in the source's colour space**;
+    /// used to re-encode if the save format differs from the format the
+    /// preview was encoded in.
     pixels: DynamicImage,
-    /// Encoded bytes for `format` — exactly what a same-format save writes.
+    /// Encoded bytes for `format` — the colour profile is re-embedded at
+    /// commit time (SPEC §4), so these bytes are the save's minus that step.
     encoded: Vec<u8>,
     format: ImageFormat,
-    /// `encoded` decoded back, so the preview shows real lossy artifacts;
-    /// `None` when no conversion ran — the preview then reuses `pixels` by
-    /// reference instead of copying the whole image a second time.
+    /// **Display-referred** preview pixels (SPEC §8): for a profiled source
+    /// always `Some` — the file-space pixels converted to sRGB for the cairo
+    /// surface; `None` for sRGB sources, whose pixels are already
+    /// display-correct and are reused by reference instead of copying the
+    /// whole image a second time.
     preview: Option<DynamicImage>,
     dimensions: (u32, u32),
+    /// The source's detected colour space (SPEC §2/§4): the commit path
+    /// re-embeds its profile into whatever bytes get written.
+    color_space: ImageColorSpace,
 }
 
 /// Runs the preview pipeline off-thread with cooperative cancellation.
@@ -964,11 +978,14 @@ fn perform_pipeline(
     if stopped() {
         return Err("cancelled".to_string());
     }
-    let mut image = match cached {
-        Some(src) => src.image.clone(),
+    // The colour space is detected once at open (SPEC §2) and travels with
+    // the cached source; the fallback read re-detects from the same bytes.
+    let (mut image, color_space) = match cached {
+        Some(src) => (src.image.clone(), src.color_space.clone()),
         None => {
             let source = gio::File::for_uri(&plan.source_uri);
-            load_image_file(&source).map_err(|e| e.to_string())?.image
+            let source = load_image_file(&source).map_err(|e| e.to_string())?;
+            (source.image, source.color_space)
         }
     };
     if stopped() {
@@ -992,7 +1009,8 @@ fn perform_pipeline(
     }
     if plan.resize {
         *stage.lock().unwrap() = stage_label("Resize");
-        image = resize_image(&image, plan.width, plan.height).map_err(|e| e.to_string())?;
+        image = resize_image_managed(&image, plan.width, plan.height, &color_space)
+            .map_err(|e| e.to_string())?;
     }
     if stopped() {
         return Err("cancelled".to_string());
@@ -1029,6 +1047,20 @@ fn perform_pipeline(
         (None, Vec::new(), plan.source_format)
     };
 
+    // Display-referred preview (SPEC §8): the cairo surface shows sRGB, so a
+    // profiled source's preview pixels are converted from the file's colour
+    // space before upload. sRGB sources keep the byte-identical path — the
+    // preview stays `None` and the poll reuses `pixels` by reference.
+    let preview = if color_space.is_srgb() {
+        preview
+    } else {
+        Some(
+            color_space
+                .display_referred(preview.as_ref().unwrap_or(&image))
+                .expect("profiled colour space always has a display transform"),
+        )
+    };
+
     let dimensions = image.dimensions();
     Ok(PipelineResult {
         generation: plan.generation,
@@ -1037,6 +1069,7 @@ fn perform_pipeline(
         format,
         preview,
         dimensions,
+        color_space,
     })
 }
 
@@ -1501,7 +1534,8 @@ impl Controller {
         let source_file = self.context.current_file.borrow().clone();
         let eff = result.format;
 
-        let (dest, bytes): (File, Vec<u8>) = if let Some(dest) = destination {
+        // (destination, bytes, the format those bytes are encoded in)
+        let (dest, bytes, out_fmt): (File, Vec<u8>, ImageFormat) = if let Some(dest) = destination {
             let fmt = image_format_for_file(dest, eff);
             let bytes = if fmt == eff && !result.encoded.is_empty() {
                 result.encoded.clone()
@@ -1515,7 +1549,7 @@ impl Controller {
                     }
                 }
             };
-            (dest.clone(), bytes)
+            (dest.clone(), bytes, fmt)
         } else if eff != *self.source_format.borrow() {
             let sib = sibling_for_format(&source_file, eff);
             let bytes = if !result.encoded.is_empty() {
@@ -1530,7 +1564,7 @@ impl Controller {
                     }
                 }
             };
-            (sib, bytes)
+            (sib, bytes, eff)
         } else {
             let bytes = if !result.encoded.is_empty() {
                 result.encoded.clone()
@@ -1544,8 +1578,12 @@ impl Controller {
                     }
                 }
             };
-            (source_file.clone(), bytes)
+            (source_file.clone(), bytes, eff)
         };
+        // Re-embed the source's colour profile into the saved bytes
+        // (SPEC §4): whatever the output format, a profiled source saves
+        // with the colour space it was opened with.
+        let bytes = embed_color_profile(&bytes, out_fmt, &result.color_space);
 
         // Overwrite confirmation, except when saving over the open document
         // (SPEC §4): in-place saves of the file you opened never prompt.
@@ -2317,7 +2355,12 @@ fn populate_after_load(
     *controller.seeding.borrow_mut() = false;
     controller.update_crop_view();
 
-    context.preview.set_image(&source.image);
+    // Display-referred preview (SPEC §8): profiled sources show sRGB-converted
+    // pixels; sRGB sources show the source pixels unchanged.
+    match source.color_space.display_referred(&source.image) {
+        Some(displayed) => context.preview.set_image(&displayed),
+        None => context.preview.set_image(&source.image),
+    }
     main_stack.set_visible_child_name("image");
     context.window_title.set_subtitle(&subtitle_for(dimensions));
 

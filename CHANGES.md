@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Wide-gamut colour management (Tier 1, Option B)**: opened images get
+  their colour space detected from the file (JPEG `APP2 ICC_PROFILE` /
+  EXIF `ColorSpace` fallback, PNG `iCCP`, sRGB assumed otherwise); profiled
+  sources resample through their own ICC profile — lcms2 via the vendored
+  `vendor/lcms2` bindings, a SPEC §11 exception — in linear light in the
+  file's primaries, previews are converted to sRGB for the display-referred
+  cairo surface, and saves re-embed the source profile (JPEG `APP2`, PNG
+  `iCCP`). Profile-free sources keep the byte-identical sRGB fast path. The
+  colour-state GL carrier isn't reachable through gtk4-rs 0.11.5 — probe +
+  seam in `src/display.rs`, carrier + Option-C reimplementation tracked in
+  TODO.md (doc/ColorFidelity.md).
 - Resizing now filters in **linear light with premultiplied alpha** (sRGB
   decoded before the filter, re-encoded after; 16-bit sources stay 16-bit;
   1:1 is the byte-identical identity), so reductions no longer darken

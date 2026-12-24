@@ -788,6 +788,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "lcms2"
+version = "0.1.0"
+
+[[package]]
 name = "lebe"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1486,7 +1490,9 @@ version = "0.1.0"
 dependencies = [
  "gtk4",
  "image",
+ "lcms2",
  "libadwaita",
+ "miniz_oxide 0.8.9",
 ]
 
 [[package]]

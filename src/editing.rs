@@ -3,6 +3,7 @@
 //! The functions in this module are intentionally independent from GTK so they
 //! can be unit-tested without a display server.
 
+use crate::color::ImageColorSpace;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::imageops::FilterType;
@@ -439,6 +440,156 @@ pub fn resize_image(image: &DynamicImage, width: u32, height: u32) -> EditResult
         ),
         // Unreachable: `deep` is derived from the colour type above.
         _ => unreachable!(),
+    };
+    Ok(out)
+}
+
+/// Resize honouring the source's colour space (SPEC §3 Resize, wide-gamut
+/// bullet). Profile-free sources take the byte-identical sRGB fast path
+/// ([`resize_image`]); profiled sources are decoded through their own ICC
+/// profile to 16-bit linear light *in the file's primaries*, filtered
+/// premultiplied in f32, and re-encoded through the profile — so a Display P3
+/// or Adobe RGB source resamples exactly as correctly as an sRGB one.
+pub fn resize_image_managed(
+    image: &DynamicImage,
+    width: u32,
+    height: u32,
+    color_space: &ImageColorSpace,
+) -> EditResult<DynamicImage> {
+    if color_space.is_srgb() {
+        return resize_image(image, width, height);
+    }
+    resize_image_profiled(image, width, height, color_space)
+}
+
+/// The profiled-source path behind [`resize_image_managed`]: same filter,
+/// same premultiplied-linear-light semantics as [`resize_image`], but the
+/// decode/encode pair belongs to the source's ICC profile (via lcms2) rather
+/// than to the sRGB transfer function.
+fn resize_image_profiled(
+    image: &DynamicImage,
+    width: u32,
+    height: u32,
+    cs: &ImageColorSpace,
+) -> EditResult<DynamicImage> {
+    if width == 0 || height == 0 {
+        return Err("Image dimensions must be greater than zero".into());
+    }
+    if image.width() == width && image.height() == height {
+        // 1:1 is the identity — never round-trip pixels through the filter.
+        return Ok(image.clone());
+    }
+
+    // (channels, 16-bit?) for the types that take the linear-light path.
+    let (channels, deep) = match image.color() {
+        ColorType::Rgb8 => (3, false),
+        ColorType::Rgba8 => (4, false),
+        ColorType::Rgb16 => (3, true),
+        ColorType::Rgba16 => (4, true),
+        _ => return Ok(image.resize_exact(width, height, FilterType::Lanczos3)),
+    };
+
+    let (w, h) = image.dimensions();
+    // Split the source into packed RGB samples + alpha (Rgba sources arrive
+    // with real alpha; Rgb sources get alpha ≡ 1, like the sRGB path).
+    let mut rgb8: Vec<u8> = Vec::new();
+    let mut rgb16: Vec<u16> = Vec::new();
+    let mut alphas: Vec<u16> = Vec::with_capacity((w * h) as usize);
+    if deep {
+        for p in image.to_rgba16().pixels() {
+            rgb16.extend_from_slice(&[p[0], p[1], p[2]]);
+            alphas.push(p[3]);
+        }
+    } else {
+        for p in image.to_rgba8().pixels() {
+            rgb8.extend_from_slice(&[p[0], p[1], p[2]]);
+            alphas.push(u16::from(p[3]));
+        }
+    }
+
+    // lcms2: samples → 16-bit linear light in the file's own primaries.
+    let mut linear = Vec::with_capacity(alphas.len() * 3);
+    if deep {
+        cs.decode_linear_u16(&rgb16, &mut linear);
+    } else {
+        cs.decode_linear_u8(&rgb8, &mut linear);
+    }
+
+    // Premultiply in f32 linear light, resample with Lanczos3 (alpha
+    // included), exactly like the sRGB path.
+    let mut premul = Vec::with_capacity(alphas.len() * 4);
+    for (i, a) in alphas.iter().enumerate() {
+        let af = f32::from(*a) / 65535.0;
+        for ch in 0..3 {
+            premul.push(f32::from(linear[i * 3 + ch]) / 65535.0 * af);
+        }
+        premul.push(af);
+    }
+    let buf = ImageBuffer::<Rgba<f32>, Vec<f32>>::from_raw(w, h, premul).expect("dimensions fit");
+    let resized = image::imageops::resize(&buf, width, height, FilterType::Lanczos3);
+
+    // Unpremultiply, clamp, back to 16-bit linear light (a == 0: RGB stays 0,
+    // no garbage under full transparency).
+    let out_pixels = (width * height) as usize;
+    let mut out_linear = vec![0u16; out_pixels * 3];
+    let mut out_alphas = vec![0u16; out_pixels];
+    for (i, p) in resized.pixels().enumerate() {
+        let a = p[3].clamp(0.0, 1.0);
+        if a > 0.0 {
+            for ch in 0..3 {
+                out_linear[i * 3 + ch] = ((p[ch] / a).clamp(0.0, 1.0) * 65535.0).round() as u16;
+            }
+        }
+        out_alphas[i] = (a * 65535.0).round() as u16;
+    }
+
+    // lcms2: linear light → samples in the file's profile, at the source's
+    // bit depth.
+    let mut out_rgb8: Vec<u8> = Vec::with_capacity(out_pixels * 3);
+    let mut out_rgb16: Vec<u16> = Vec::with_capacity(out_pixels * 3);
+    if deep {
+        cs.encode_to_u16(&out_linear, &mut out_rgb16);
+    } else {
+        cs.encode_to_u8(&out_linear, &mut out_rgb8);
+    }
+
+    // Repack into the source's colour type and depth.
+    let out = if deep {
+        let mut raw = vec![0u16; out_pixels * channels];
+        for i in 0..out_pixels {
+            for ch in 0..3 {
+                raw[i * channels + ch] = out_rgb16[i * 3 + ch];
+            }
+            if channels == 4 {
+                raw[i * channels + 3] = out_alphas[i];
+            }
+        }
+        match image.color() {
+            ColorType::Rgb16 => DynamicImage::ImageRgb16(
+                ImageBuffer::from_raw(width, height, raw).expect("dimensions fit"),
+            ),
+            _ => DynamicImage::ImageRgba16(
+                ImageBuffer::from_raw(width, height, raw).expect("dimensions fit"),
+            ),
+        }
+    } else {
+        let mut raw = vec![0u8; out_pixels * channels];
+        for i in 0..out_pixels {
+            for ch in 0..3 {
+                raw[i * channels + ch] = out_rgb8[i * 3 + ch];
+            }
+            if channels == 4 {
+                raw[i * channels + 3] = out_alphas[i] as u8;
+            }
+        }
+        match image.color() {
+            ColorType::Rgb8 => DynamicImage::ImageRgb8(
+                ImageBuffer::from_raw(width, height, raw).expect("dimensions fit"),
+            ),
+            _ => DynamicImage::ImageRgba8(
+                ImageBuffer::from_raw(width, height, raw).expect("dimensions fit"),
+            ),
+        }
     };
     Ok(out)
 }
