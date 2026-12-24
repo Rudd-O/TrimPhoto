@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Save no longer freezes the window:** the commit's encode and color-profile
+  embedding moved off the UI thread into the commit worker; the determinate
+  "Saving…" bar now spans encode + write and the app stays responsive through
+  a large-image save (SPEC §8).
+- **Pipeline scheduling:** the control-change coalescing window grows from
+  150 ms to **200 ms** — never less between a control change and the pipeline
+  start that follows it — and a cancelled run's late result can no longer
+  land: it neither flickers the bar off nor re-enables Save / Save as, which
+  now enable only after a pipeline succeeds with the current controls
+  (SPEC §4/§8).
 - **Progress bar:** dropped the semitransparent dark pill drawn behind the
   bar's label — the track's own dark, near-opaque fill already provides the
   label's contrast (SPEC §8).

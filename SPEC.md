@@ -198,8 +198,8 @@ Ordered **after** Resize, never before, and as **two separate operations**:
   defaulted to the **existing filename** (with the extension appropriate to the
   effective output format) and the source folder. The chosen file's extension
   decides the output format.
-- **Gating:** Save and Save as are sensitive only when **both** hold:
-  1. at least one operation is active (non-default); and
+- **Gating:** Save and Save as are sensitive only when **all three** hold:
+  1. at least one operation is active (non-default);
   2. the pipeline **would actually change the image**. The change test is
      evaluated sequentially along the pipeline:
      - **Resize** counts as a change iff its target width/height differ from the
@@ -216,6 +216,10 @@ Ordered **after** Resize, never before, and as **two separate operations**:
      - **Crop** counts as a change iff any inset is non-zero (all-zero is the
        whole image).
      - If no operation is active, both buttons stay insensitive.
+  3. no pipeline is running or pending, and the most recent run **succeeded
+     with the current controls**: a run **cancelled** by a newer control change
+     never enables them — not even when its result lands late (§8) — and
+     neither does a failed one (below).
 - **Error handling (must):** no error is ignored anywhere in the pipeline. When a
   pipeline fails the error is shown in a dismissable banner (an **X** closes it)
   and **Save / Save as stay disabled** — a failed pipeline never re-enables them,
@@ -326,11 +330,15 @@ pipeline**, recomputed whenever anything that affects it changes:
   temporary file). **No file is written until the user explicitly saves**
   (Apply / Save as); previewing never touches the source or any output file.
 - **Cancellation (real, not abandoned):** changing any operation control
-  **cancels** an in-flight pipeline — the worker observes a cancellation flag /
-  `Cancellable` between stages and aborts, and its result is discarded — and a
-  new pipeline is started. The coalescing window is **150 ms** (within the
-  agreed 100–200 ms) so dragging a slider does not spawn one pipeline per
-  event.
+  **cancels** an in-flight pipeline **at once** — the worker observes a
+  cancellation flag / `Cancellable` between stages and aborts, and its result
+  is discarded — and a new pipeline is started. The coalescing window is
+  **200 ms**: never less than that between the last control change and the
+  start of the pipeline that follows it, so dragging a slider does not spawn
+  one pipeline per event. A cancelled run's result may still land late (the
+  worker can finish before it observes the flag); it is discarded like any
+  other cancelled result — it updates nothing, does not flicker the bar off,
+  and never enables Apply / Save as (§4).
 - **While a pipeline runs:** Apply / Save as are disabled and **all image
   interactions (zoom, pan, wheel) are disabled**; a **pulsating progress bar
   overlays near the bottom of the main view, centred on it** (not on the
@@ -344,8 +352,11 @@ pipeline**, recomputed whenever anything that affects it changes:
   operation running *right now*, with an ellipsis (**Crop…**, then
   **Resize…**, **Rotate…**, **Flip…**, **Convert…**), updated as the worker
   advances its stages; while a load runs (§5) it reads **Loading…**. During
-  a commit the bar **must not** pulsate: it fills determinately from 0 to
-  100 % while its text reads **Saving…**.
+  a commit the bar **must not** pulsate: it holds at 0 % through the encode
+  and fills determinately from 0 to 100 % through the write while its text
+  reads **Saving…**.  Encode and write both run **off the UI thread** — no
+  commit stage freezes the window (the encode once ran on the main thread and
+  hung the app for seconds on large images).
 - **Text placement (must):** any progress / pulsating bar's state / operation
   label — loading, per-stage pipeline, or saving — must render **inside the
   bar**, with the bar measuring itself around its text. A label beside or

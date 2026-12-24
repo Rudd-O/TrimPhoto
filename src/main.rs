@@ -1121,6 +1121,20 @@ impl BusyState {
     }
 }
 
+/// Timestamped pipeline-scheduling log for the e2e oracles (the coalescing
+/// window's lower bound is measured from these lines, not from sleeps),
+/// gated behind TRIMPHOTO_TIMING so ordinary runs stay silent.
+fn timing_log(event: &str) {
+    if std::env::var_os("TRIMPHOTO_TIMING").is_none() {
+        return;
+    }
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    eprintln!("TRIMPHOTO-TIMING {event} {ms}");
+}
+
 /// Owns the preview pipeline lifecycle, the gating of Apply/Save as, and the
 /// commit (write) of the in-RAM pipeline result.
 #[derive(Clone)]
@@ -1135,7 +1149,7 @@ struct Controller {
     /// pipeline never re-reads and re-decodes the file (SPEC §8).  Dropped
     /// after a save writes a new file state.
     source_cache: Rc<RefCell<Option<std::sync::Arc<LoadedSource>>>>,
-    /// Debounce generation for the 150 ms coalescing window.
+    /// Debounce generation for the 200 ms coalescing window.
     schedule_gen: Rc<RefCell<u64>>,
     /// True from a control change until the resulting pipeline has landed, so
     /// Apply/Save as can never commit a stale in-RAM result.
@@ -1187,9 +1201,10 @@ impl Controller {
         })
     }
 
-    /// Cancel any in-flight pipeline and (re)start one after 150 ms so a
+    /// Cancel any in-flight pipeline and (re)start one after 200 ms so a
     /// slider drag doesn't spawn a pipeline per event.
     fn schedule(&self) {
+        timing_log("schedule");
         *self.pending_job.borrow_mut() = true;
         self.runner
             .cancel
@@ -1204,7 +1219,7 @@ impl Controller {
             *g
         };
         let me = self.clone();
-        gtk::glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
+        gtk::glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
             if *me.schedule_gen.borrow() != g {
                 return gtk::glib::ControlFlow::Break;
             }
@@ -1214,6 +1229,7 @@ impl Controller {
     }
 
     fn start_pipeline(&self) {
+        timing_log("start");
         let mut plan = match self.build_plan() {
             Ok(p) => p,
             Err(e) => {
@@ -1282,6 +1298,15 @@ impl Controller {
             if cur != shown {
                 shown = cur;
                 me.busy.bar.set_label(&shown);
+            }
+            // Superseded mid-flight (SPEC §8): a newer control change set the
+            // cancel flag.  This run may still land a result — the worker can
+            // finish before it observes the flag — but a cancelled run's pixels
+            // are stale: accept nothing, keep the bar pulsing until the newest
+            // run takes over, and leave Apply / Save as disabled until a run
+            // succeeds with the current controls.
+            if me.runner.cancel.lock().unwrap().load(Ordering::Relaxed) {
+                return gtk::glib::ControlFlow::Continue;
             }
             let res = me.runner.result.lock().unwrap().clone();
             if let Some(res) = res {
@@ -1551,79 +1576,50 @@ impl Controller {
         let source_file = self.context.current_file.borrow().clone();
         let eff = result.format;
 
-        // (destination, bytes, the format those bytes are encoded in)
-        let (dest, bytes, out_fmt): (File, Vec<u8>, ImageFormat) = if let Some(dest) = destination {
+        // (destination, the format its bytes will be encoded in).  The encode
+        // itself runs on the commit worker (SPEC §8): a large image must never
+        // freeze the window mid-commit.
+        let (dest, out_fmt): (File, ImageFormat) = if let Some(dest) = destination {
             let fmt = image_format_for_file(dest, eff);
-            let bytes = if fmt == eff && !result.encoded.is_empty() {
-                result.encoded.clone()
-            } else {
-                match encode_image(&result.pixels, fmt, self.quality_for(fmt) as u8) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        self.toast_overlay
-                            .add_toast(Toast::new(&format!("Could not save: {e}")));
-                        return;
-                    }
-                }
-            };
-            (dest.clone(), bytes, fmt)
+            (dest.clone(), fmt)
         } else if eff != *self.source_format.borrow() {
-            let sib = sibling_for_format(&source_file, eff);
-            let bytes = if !result.encoded.is_empty() {
-                result.encoded.clone()
-            } else {
-                match encode_image(&result.pixels, eff, self.quality_for(eff) as u8) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        self.toast_overlay
-                            .add_toast(Toast::new(&format!("Could not save: {e}")));
-                        return;
-                    }
-                }
-            };
-            (sib, bytes, eff)
+            (sibling_for_format(&source_file, eff), eff)
         } else {
-            let bytes = if !result.encoded.is_empty() {
-                result.encoded.clone()
-            } else {
-                match encode_image(&result.pixels, eff, self.quality_for(eff) as u8) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        self.toast_overlay
-                            .add_toast(Toast::new(&format!("Could not save: {e}")));
-                        return;
-                    }
-                }
-            };
-            (source_file.clone(), bytes, eff)
+            (source_file, eff)
         };
-        // Re-embed the source's color profile into the saved bytes
-        // (SPEC §4): whatever the output format, a profiled source saves
-        // with the color space it was opened with.
-        let bytes = embed_color_profile(&bytes, out_fmt, &result.color_space);
+        let quality = self.quality_for(out_fmt) as u8;
+        let dimensions = result.dimensions;
 
         // Overwrite confirmation, except when saving over the open document
         // (SPEC §4): in-place saves of the file you opened never prompt.
         let in_place = dest.uri() == self.context.current_file.borrow().uri();
-        let dimensions = result.dimensions;
         if !in_place && dest.query_exists(None::<&gtk::gio::Cancellable>) {
             // GTK4 dialogs are non-blocking: confirm, then write from the callback.
             let me = self.clone();
             let dest_c = dest.clone();
+            let result_c = result.clone();
             self.confirm_overwrite_async(&dest, move |proceed| {
                 if proceed {
-                    me.begin_write(dest_c, bytes, dimensions, eff);
+                    me.begin_write(dest_c, result_c, quality, out_fmt, dimensions);
                 }
             });
         } else {
-            self.begin_write(dest, bytes, dimensions, eff);
+            self.begin_write(dest, result, quality, out_fmt, dimensions);
         }
     }
 
-    /// Actually write the encoded bytes to `dest`, showing the staged save
-    /// progress overlay (SPEC §5). Split out of `commit` so the (non-blocking)
-    /// overwrite confirmation can call it from its callback.
-    fn begin_write(&self, dest: File, bytes: Vec<u8>, dimensions: (u32, u32), eff: ImageFormat) {
+    /// Encode (unless the preview already encoded these bytes), profile-embed
+    /// and write them to `dest` — all off the UI thread — showing the staged
+    /// save progress overlay (SPEC §8).  Split out of `commit` so the
+    /// (non-blocking) overwrite confirmation can call it from its callback.
+    fn begin_write(
+        &self,
+        dest: File,
+        result: std::sync::Arc<PipelineResult>,
+        quality: u8,
+        eff: ImageFormat,
+        dimensions: (u32, u32),
+    ) {
         self.busy.bar.set_label("Saving…");
         self.busy.bar.set_fraction(0.0);
         self.busy.start();
@@ -1634,8 +1630,19 @@ impl Controller {
         let s2 = slot.clone();
         let dest_for_write = dest.clone();
         std::thread::spawn(move || {
-            let r = save_file_contents_with_progress(&dest_for_write, &bytes, &p2)
-                .map_err(|e| e.to_string());
+            // Encode, profile-embed and write all happen here (SPEC §8): the
+            // determinate bar spans the whole commit and the window stays
+            // responsive through it.
+            let r = (|| -> Result<(), String> {
+                let bytes = if eff == result.format && !result.encoded.is_empty() {
+                    result.encoded.clone()
+                } else {
+                    encode_image(&result.pixels, eff, quality).map_err(|e| e.to_string())?
+                };
+                let bytes = embed_color_profile(&bytes, eff, &result.color_space);
+                save_file_contents_with_progress(&dest_for_write, &bytes, &p2)
+                    .map_err(|e| e.to_string())
+            })();
             *s2.lock().unwrap() = Some(r);
         });
 
@@ -2146,7 +2153,7 @@ fn build_ui(app: &Application, file: &File) {
     ));
 
     // Any operation-control change cancels the in-flight preview and restarts
-    // it (coalesced at 150 ms), and re-evaluates the Apply/Save as gating.
+    // it (coalesced at 200 ms), and re-evaluates the Apply/Save as gating.
     // Rotate: mutually exclusive, depressed while selected (SPEC §3).  An
     // operation is active exactly when its controls are non-default, so the
     // controls need no gate — selecting a degree activates, None deactivates.
