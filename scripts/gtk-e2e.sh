@@ -27,8 +27,10 @@ rm -rf "$ART"; mkdir -p "$ART/rt"
 drv() { python3 "$DRIVER" "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 # The helpers below hang off this shell's job list, not off the bus, so a
-# bare exit would leave them running: reap them all on the way out.
-cleanup() { kill ${APP_PID:-} ${XPROG:-} ${REG:-} ${A11Y:-} 2>/dev/null || true; }
+# bare exit would leave them running: reap them all on the way out.  The X
+# server is deliberately NOT reaped: it is reused by the next run (one
+# window on the screen, kept open).
+cleanup() { kill ${APP_PID:-} ${REG:-} ${A11Y:-} 2>/dev/null || true; }
 trap cleanup EXIT
 
 # --- accessibility bus + registry (D-Bus activation fails on bare agents) ---
@@ -49,13 +51,19 @@ REG_BIN="$(command -v at-spi2-registryd || echo /usr/libexec/at-spi2-registryd)"
 "$REG_BIN" > "$ART/registry.log" 2>&1 &
 REG=$!
 
-# --- nested display ---
+# --- nested display (reused across runs: one window, kept open) ---
+XPROG=""
 if command -v Xephyr >/dev/null && [ -n "${DISPLAY:-}" ]; then
-    Xephyr "$DISP" -screen 1100x760 -ac > "$ART/xephyr.log" 2>&1 &
+    if xdpyinfo -display "$DISP" >/dev/null 2>&1; then
+        echo "note: reusing the X server already listening on $DISP"
+    else
+        Xephyr "$DISP" -screen 1100x760 -ac > "$ART/xephyr.log" 2>&1 &
+        XPROG=$!
+    fi
 else
     Xvfb "$DISP" -screen 0 1100x760x24 > "$ART/xvfb.log" 2>&1 &
+    XPROG=$!
 fi
-XPROG=$!
 export DISPLAY="$DISP"
 sleep 2
 # Bus-activated helpers (the portal and its backend, gvfs) must render on the
@@ -100,9 +108,14 @@ APP_PID=$!
 drv wait-app || fail "the editor window never appeared for the ops run (see $ART/app-ops.log)"
 [ "$(drv save-state)" = "insensitive" ] \
     || fail "Save should start insensitive with no operation selected"
+# The clicks below need the pane re-enabled, which happens when the load poll
+# populates the controls (its dimension subtitle is the oracle); a fast load
+# can raise AND clear the Loading… bar between two polls, so the bar itself
+# is the wrong thing to wait for here.
+drv wait-pane-ready 30 || fail "the load never populated the pane before the ops run clicked"
 
 # Selecting an operation (Rotate 90°) arms the pipeline; Save gates on once
-# the run lands (200 ms coalescing + worker + poll — hence a wait, not a
+# the run lands (550 ms coalescing + worker + poll — hence a wait, not a
 # sleep).  The bar itself is an oracle too: it appears in the a11y tree as a
 # SHOWING label, and Save must stay insensitive while it runs.
 drv click-button "90°" || fail "could not click the 90° rotate button"
@@ -115,9 +128,9 @@ drv wait-bar-gone 10 || fail "the progress bar outlived the successful run"
 
 # The coalescing window's lower bound, measured from the app's own timing log
 # (TRIMPHOTO_TIMING): every pipeline start follows the last control change by
-# at least 200 ms (SPEC §8) — an oracle, not a stopwatch.
+# at least 550 ms (SPEC §8) — an oracle, not a stopwatch.
 python3 - "$ART/app-ops.log" <<'PYEOF' \
-    || fail "a pipeline started < 200 ms after the last control change, or populate blocked the UI"
+    || fail "a pipeline started < 550 ms after the last control change, or populate blocked the UI"
 import re, sys
 last = None
 cur = None
@@ -131,7 +144,7 @@ for line in open(sys.argv[1]):
     if ev == "schedule":
         last = ms
     elif ev == "start":
-        if last is not None and ms - last < 200:
+        if last is not None and ms - last < 550:
             bad.append(ms - last)
         last = None
     elif ev == "populate_begin":
@@ -140,10 +153,10 @@ for line in open(sys.argv[1]):
         pop.append(ms - cur)
         cur = None
 slow = [d for d in pop if d > 1000]
-print("timing oracle: every start >= 200 ms after the last control change; "
+print("timing oracle: every start >= 550 ms after the last control change; "
       f"populate (UI thread) max {max(pop) if pop else -1} ms"
       if not bad and not slow else
-      f"timing oracle: starts under 200 ms: {bad}; populate over 1000 ms: {slow}")
+      f"timing oracle: starts under 550 ms: {bad}; populate over 1000 ms: {slow}")
 sys.exit(1 if bad or slow else 0)
 PYEOF
 
@@ -199,6 +212,7 @@ if [ "$(id -u)" != 0 ]; then
         > "$ART/app-ro.log" 2>&1 &
     APP_PID=$!
     drv wait-app || fail "the editor window never appeared for the read-only run (see $ART/app-ro.log)"
+    drv wait-pane-ready 30 || fail "the load never populated the pane before the read-only run clicked"
     drv click-button "90°" || fail "could not select a rotation in the read-only run"
     drv wait-save-state sensitive 30 || fail "Save never enabled in the read-only run"
     import -window root "$ART/22-readonly-before-save.png" 2>/dev/null || true

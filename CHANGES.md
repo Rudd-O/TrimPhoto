@@ -8,9 +8,9 @@
   to first-paint hand-off is seamless (SPEC §8).
 - **No stacked preview workers:** a burst of control changes no longer starts
   a new pipeline on top of a winding-down one — the schedule gate waits for
-  both the 200 ms quiet period and the previous worker's exit — and the
-  worker runs at reduced priority so an in-flight stage no longer starves the
-  UI thread (SPEC §8).
+  both the quiet period and the previous worker's exit — and the worker runs
+  at reduced priority so an in-flight stage no longer starves the UI thread
+  (SPEC §8).
 - **In-loop cancellation:** the profiled resize polls the cancel flag inside
   its own per-pixel loops (unpack, premultiply, output, repack), so a cancel
   lands mid-resize instead of only at a stage boundary (SPEC §8).
@@ -19,10 +19,12 @@
   "Saving…" bar now spans encode + write and the app stays responsive through
   a large-image save (SPEC §8).
 - **Pipeline scheduling:** the control-change coalescing window grows from
-  150 ms to **200 ms** — never less between a control change and the pipeline
-  start that follows it — and a cancelled run's late result can no longer
-  land: it neither flickers the bar off nor re-enables Save / Save as, which
-  now enable only after a pipeline succeeds with the current controls
+  150 ms to **550 ms** — never less than the agreed 200 ms floor, and long
+  enough to outlast the spin-button auto-repeat initial delay (~500 ms), so
+  holding an increment button or dragging a slider never dispatches a preview
+  per event — and a cancelled run's late result can no longer land: it
+  neither flickers the bar off nor re-enables Save / Save as, which now
+  enable only after a pipeline succeeds with the current controls
   (SPEC §4/§8).
 - **Progress bar:** dropped the semitransparent dark pill drawn behind the
   bar's label — the track's own dark, near-opaque fill already provides the

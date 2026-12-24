@@ -333,9 +333,12 @@ pipeline**, recomputed whenever anything that affects it changes:
   **cancels** an in-flight pipeline **at once** — the worker observes a
   cancellation flag / `Cancellable` between stages and aborts, and its result
   is discarded — and a new pipeline is started. The coalescing window is
-  **200 ms**: never less than that between the last control change and the
-  start of the pipeline that follows it, so dragging a slider does not spawn
-  one pipeline per event. A cancelled run's result may still land late (the
+  **550 ms** — never less than the agreed 200 ms floor, and long enough to
+  outlast the spin-button auto-repeat initial delay (~500 ms), so holding an
+  increment button never dispatches a preview: the gap between the last
+  control change and the start of the pipeline that follows it is never
+  shorter than the window, so dragging a slider or holding a stepper does not
+  spawn one pipeline per event. A cancelled run's result may still land late (the
   worker can finish before it observes the flag); it is discarded like any
   other cancelled result — it updates nothing, does not flicker the bar off,
   and never enables Apply / Save as (§4).  Checks are not only between
@@ -348,13 +351,16 @@ pipeline**, recomputed whenever anything that affects it changes:
   pipeline worker; the UI thread only swaps the prepared pixmap in (a pointer
   swap plus one draw).  Revealing a freshly loaded image or a pipeline result
   must not block a frame callback.
-- **One worker at a time:** the gate that starts a pipeline checks both
-  promises before spawning: at least 200 ms since the last control change,
-  and no worker winding down (cancellation takes effect at the next stage
-  boundary — a stage in progress runs to completion).  A burst of control
-  changes therefore never stacks workers: while the controls are being
-  manipulated no new pipeline starts, and the one in flight winds down at a
-  reduced scheduling priority so the UI thread keeps its CPU.
+- **One worker at a time:** the gate that starts a pipeline checks two
+  promises before spawning: at least 550 ms have passed since the last
+  control change, and no worker is winding down (cancellation takes effect
+  at the next stage boundary — a stage in progress runs to completion).
+  Every control change re-arms the gate, so a burst of changes (spin
+  auto-repeat, slider drag) never dispatches a pipeline per change and
+  workers never stack.  One honest exception: an auto-repeat stream whose
+  initial delay outlasts the quiet period may dispatch once on that gap;
+  the following repeat cancels it.  The worker in flight winds down at a
+  reduced scheduling priority, so the UI thread keeps its CPU.
 - **While a pipeline runs:** Apply / Save as are disabled and **all image
   interactions (zoom, pan, wheel) are disabled**; a **pulsating progress bar
   overlays near the bottom of the main view, centred on it** (not on the

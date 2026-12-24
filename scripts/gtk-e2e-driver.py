@@ -8,9 +8,11 @@ name; enabled/disabled is the SENSITIVE state, which is theme-independent.
 Commands: wait-app | save-state | wait-save-state | click-button | labels |
           dump | toast-ready | chooser-ready | chooser-filter |
           chooser-set-path | chooser-confirm | chooser-gone | popup-ready |
-          popup-close | bar-state | wait-bar | bar-watch
+          popup-close | apps | wait-pane-ready | bar-state | wait-bar |
+          wait-bar-gone | bar-watch
 """
 import os
+import re
 import subprocess
 import sys
 import time
@@ -29,6 +31,9 @@ CHOOSER_ROLES = ("file chooser", "dialog", "frame", "window")
 
 
 def nodes(root):
+    # A node can vanish mid-scan (a killed instance's registration, or a
+    # widget torn down between calls): skip whatever cannot be read instead
+    # of poisoning the whole command.
     stack = [root]
     out = []
     while stack:
@@ -36,8 +41,12 @@ def nodes(root):
         if n is None:
             continue
         out.append(n)
-        for i in range(n.get_child_count()):
-            stack.append(n.get_child_at_index(i))
+        try:
+            count = n.get_child_count()
+            for i in range(count):
+                stack.append(n.get_child_at_index(i))
+        except Exception:
+            continue
     return out
 
 
@@ -54,24 +63,41 @@ def find_app(sub=APP):
 
 
 def frame():
-    app = find_app()
-    if app is None:
-        return None
-    for n in nodes(app):
-        if n.get_role_name() == "frame":
-            return n
+    # Every trimphoto registration on the bus, not just the first: a killed
+    # instance's registration can linger mid-scan and must not shadow the
+    # live window.  Polls while the app boots (a frame takes a beat to
+    # register).
+    for _ in range(60):
+        d = desktop()
+        for i in range(d.get_child_count()):
+            c = d.get_child_at_index(i)
+            if c is None or APP not in (c.get_name() or "").lower():
+                continue
+            for n in nodes(c):
+                try:
+                    if n.get_role_name() == "frame":
+                        return n
+                except Exception:
+                    continue
+        time.sleep(1)
     return None
 
 
 def by_role_name(root, role, name):
     for n in nodes(root):
-        if n.get_role_name() == role and (n.get_name() or "") == name:
-            return n
+        try:
+            if n.get_role_name() == role and (n.get_name() or "") == name:
+                return n
+        except Exception:
+            continue
     return None
 
 
 def sensitive(n):
-    return n.get_state_set().contains(Atspi.StateType.SENSITIVE)
+    try:
+        return n.get_state_set().contains(Atspi.StateType.SENSITIVE)
+    except Exception:
+        return False
 
 
 def desktop():
@@ -163,11 +189,14 @@ def open_path_entry_with_shortcut(root):
 
 def find_button(root, name):
     for n in nodes(root):
-        if (
-            n.get_role_name() in ("button", "toggle button")
-            and (n.get_name() or "") == name
-        ):
-            return n
+        try:
+            if (
+                n.get_role_name() in ("button", "toggle button")
+                and (n.get_name() or "") == name
+            ):
+                return n
+        except Exception:
+            continue
     return None
 
 
@@ -185,10 +214,14 @@ def bar_label(root):
     if root is None:
         return None
     for n in nodes(root):
-        if n.get_role_name() == "label":
+        try:
+            if n.get_role_name() != "label":
+                continue
             name = n.get_name() or ""
             if name.endswith("…") and n.get_state_set().contains(Atspi.StateType.SHOWING):
                 return name
+        except Exception:
+            continue
     return None
 
 
@@ -238,6 +271,39 @@ def main():
                     sys.exit(0)
             time.sleep(0.25)
         die(f"no toast/label containing {needle!r} appeared")
+    if cmd == "wait-pane-ready":
+        # populate_after_load sets the dimension subtitle ("3000 × 2000 px")
+        # on the title and the Cropped-size tile; before it lands the title
+        # still reads "Loading…".  This is the load-complete oracle — robust
+        # to how fast the decode was, unlike waiting for the bar to rise.
+        timeout = float(sys.argv[2]) if len(sys.argv) > 2 else 30.0
+        pat = re.compile(r"^\d+ × \d+ px$")
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            f = frame()
+            for n in nodes(f) if f is not None else []:
+                try:
+                    name = n.get_name() or ""
+                    if (
+                        n.get_role_name() == "label"
+                        and pat.match(name)
+                        and n.get_state_set().contains(Atspi.StateType.SHOWING)
+                    ):
+                        sys.exit(0)
+                except Exception:
+                    continue
+            time.sleep(0.05)
+        die("the pane never became ready (dimension subtitle never appeared)")
+    if cmd == "apps":
+        # Every trimphoto-ish application on the bus, one per line: a stale
+        # or duplicate instance would silently hijack every other command.
+        d = desktop()
+        for i in range(d.get_child_count()):
+            c = d.get_child_at_index(i)
+            name = (c.get_name() or "") if c else ""
+            if "trimphoto" in name.lower():
+                print(name)
+        return
     if cmd == "bar-state":
         print(bar_label(frame()) or "hidden")
         return
@@ -284,14 +350,20 @@ def main():
         f = frame()
         if f:
             for n in nodes(f):
-                if n.get_role_name() == "label":
-                    print(n.get_name() or "")
+                try:
+                    if n.get_role_name() == "label":
+                        print(n.get_name() or "")
+                except Exception:
+                    continue
         return
     if cmd == "dump":
         f = frame()
         if f:
             for n in nodes(f):
-                print(f"{n.get_role_name()} | {n.get_name()}")
+                try:
+                    print(f"{n.get_role_name()} | {n.get_name()}")
+                except Exception:
+                    continue
         return
     if cmd == "chooser-ready":
         sys.exit(0 if chooser_root(int(sys.argv[2]) if len(sys.argv) > 2 else 60) else 1)

@@ -1175,10 +1175,10 @@ struct Controller {
     /// pipeline never re-reads and re-decodes the file (SPEC §8).  Dropped
     /// after a save writes a new file state.
     source_cache: Rc<RefCell<Option<std::sync::Arc<LoadedSource>>>>,
-    /// Debounce generation for the 200 ms coalescing window.
+    /// Debounce generation for the 550 ms coalescing window.
     schedule_gen: Rc<RefCell<u64>>,
     /// When the last control change landed: the gate starts a pipeline only
-    /// once at least 200 ms have passed since this instant (SPEC §8).
+    /// once at least 550 ms have passed since this instant (SPEC §8).
     last_change: Rc<RefCell<std::time::Instant>>,
     /// True from a control change until the resulting pipeline has landed, so
     /// Apply/Save as can never commit a stale in-RAM result.
@@ -1230,7 +1230,7 @@ impl Controller {
         })
     }
 
-    /// Cancel any in-flight pipeline and (re)start one after 200 ms so a
+    /// Cancel any in-flight pipeline and (re)start one after 550 ms so a
     /// slider drag doesn't spawn a pipeline per event.
     fn schedule(&self) {
         timing_log("schedule");
@@ -1248,7 +1248,7 @@ impl Controller {
             *g += 1;
             *g
         };
-        // The gate checks both promises every 30 ms: at least 200 ms since the
+        // The gate checks both promises every 30 ms: at least 550 ms since the
         // last control change, and no worker winding down (cancellation takes
         // effect at a stage boundary, so a stage in progress runs to
         // completion — SPEC §8).  Until both hold the pipeline simply does not
@@ -1258,7 +1258,7 @@ impl Controller {
             if *me.schedule_gen.borrow() != g {
                 return gtk::glib::ControlFlow::Break;
             }
-            if me.last_change.borrow().elapsed() < std::time::Duration::from_millis(200) {
+            if me.last_change.borrow().elapsed() < std::time::Duration::from_millis(550) {
                 return gtk::glib::ControlFlow::Continue;
             }
             if me.runner.worker_busy.load(Ordering::Relaxed) {
@@ -2219,7 +2219,7 @@ fn build_ui(app: &Application, file: &File) {
     ));
 
     // Any operation-control change cancels the in-flight preview and restarts
-    // it (coalesced at 200 ms), and re-evaluates the Apply/Save as gating.
+    // it (coalesced at 550 ms), and re-evaluates the Apply/Save as gating.
     // Rotate: mutually exclusive, depressed while selected (SPEC §3).  An
     // operation is active exactly when its controls are non-default, so the
     // controls need no gate — selecting a degree activates, None deactivates.
