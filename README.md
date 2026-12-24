@@ -2,7 +2,8 @@
 
 A quick, single-window image editor for GNOME. Point TrimPhoto at a picture and
 every change you make — resize, rotate, flip, convert — is previewed live, in
-memory, before anything touches your disk. One window, one tidy pane of
+memory, before anything touches your disk. What you see is what you get — the
+preview shows how the image file will look. One window, one tidy pane of
 operations, one blue **Save** button.
 
 ![TrimPhoto editing a photo](doc/screenshot.png)
@@ -66,6 +67,21 @@ you pick a name and folder; the file's extension chooses the format. If a save
 would overwrite a file you didn't open, TrimPhoto asks first. Nothing is ever
 written until you save — the preview is purely in memory.
 
+### Wide color gamut and HDR
+
+TrimPhoto reads the color space from the file itself — an embedded ICC
+profile (Display P3, Adobe RGB, …) or, for JPEGs without one, the EXIF
+color-space tag — resamples in the file's own color space, and re-embeds
+the profile on save, so wide-gamut photos keep their colors through every
+operation.
+
+One caveat: the preview is rendered sRGB-referred. Colors outside the sRGB
+gamut are compressed into it, and HDR (gain-map) images — which open fine —
+are previewed and saved as SDR for now, since gain-map decoding is not
+implemented yet. For HDR or very saturated content, then, the preview is an
+approximation of what an HDR-capable viewer would show — on an SDR display
+that headroom is beyond what the screen can show anyway.
+
 ### Zoom and pan
 
 The preview is zoomable and pannable, and every gesture keeps your place:
@@ -110,8 +126,9 @@ sudo dnf install ./trimphoto-*.rpm ./trimphoto-nautilus-*.rpm
 
 ### From source
 
-You need a Rust toolchain plus the GTK 4 and libadwaita development packages
-(`gtk4-devel`, `libadwaita-devel` on Fedora).
+You need a Rust toolchain plus the GTK 4, libadwaita and Little CMS
+development packages (`gtk4-devel`, `libadwaita-devel`, `lcms2-devel` on
+Fedora).
 
 ```sh
 cargo build --release              # or: make build

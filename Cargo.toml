@@ -11,7 +11,7 @@ repository = "https://github.com/Rudd-O/trimphoto"
 gtk4 = { version = "0.11.5", features = ["v4_22"] }
 image = "0.25.10"
 adw = { package = "libadwaita", version = "0.9.2", features = ["v1_9", "gtk_v4_22"] }
-# Vendored colour-management bindings (SPEC §11 exception): thin FFI over the
+# Vendored color-management bindings (SPEC §11 exception): thin FFI over the
 # system lcms2. See vendor/lcms2/ and doc/GEGL.md's packaging discussion.
 lcms2 = { path = "vendor/lcms2" }
 # zlib inflate/deflate for PNG iCCP profiles; already in the tree via `image`.

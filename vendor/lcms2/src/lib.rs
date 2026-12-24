@@ -1,7 +1,7 @@
 //! Vendored minimal Rust bindings for the Little CMS 2 C library.
 //!
 //! SPEC §11 exception: the crates.io lcms bindings are not packaged for
-//! Fedora, and TrimPhoto needs real colour management (ICC profiles:
+//! Fedora, and TrimPhoto needs real color management (ICC profiles:
 //! primaries + transfer functions) for wide-gamut sources, so this project
 //! vendors its own thin FFI layer over the *system* lcms2 (MIT-style
 //! licence, dynamically linked). Only the surface TrimPhoto uses is bound:
@@ -178,7 +178,7 @@ impl Profile {
         }
     }
 
-    /// The physical colour space signature (e.g. `RGB ` for RGB profiles).
+    /// The physical color space signature (e.g. `RGB ` for RGB profiles).
     pub fn color_space(&self) -> cmsUInt32Number {
         unsafe { cmsGetColorSpace(self.0) }
     }

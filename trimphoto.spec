@@ -14,7 +14,7 @@ Source0:        https://github.com/Rudd-O/%{name}/archive/%{version}.tar.gz#/%{n
 BuildRequires:  cargo-rpm-macros >= 24
 BuildRequires:  gtk4-devel
 BuildRequires:  libadwaita-devel
-# Colour management (SPEC §11 exception): the vendored vendor/lcms2 bindings
+# Color management (SPEC §11 exception): the vendored vendor/lcms2 bindings
 # link the system Little CMS 2; cargo2rpm cannot see a pkg-config dependency
 # of a path-dependency crate's build script, so it is stated here. The runtime
 # library requirement is auto-generated from the linked soname.

@@ -1,19 +1,19 @@
 # To-do items
 
-## Reimplement the preview display on GNOME's colour-managed stack (Option C; blocked on the toolkit)
+## Reimplement the preview display on GNOME's color-managed stack (Option C; blocked on the toolkit)
 
-Tier 1's colour management (SPEC §2/§3/§4/§8/§10, `doc/ColorFidelity.md`)
-ships the wide-gamut **data** path: ICC detection at open, profile-aware
+The color management just shipped (SPEC §2/§3/§4/§8/§10,
+`doc/ColorFidelity.md`) covers the wide-gamut **data** path: ICC detection at open, profile-aware
 linear-light resampling, an sRGB-converted display-referred preview, and
 profile re-embedding on save. What it does *not* ship is the **display
-carrier**: the agreed Option B hands the compositor an explicit colour state
-so a wide-gamut preview is shown colour-managed rather than merely converted
+carrier**: the agreed Option B hands the compositor an explicit color state
+so a wide-gamut preview is shown color-managed rather than merely converted
 to sRGB. That is blocked on the toolkit, not on us — verified against the
 installed crates and headers:
 
 - **gtk4-rs 0.11.5 exposes none of the needed API**: no `GdkGLTexture`,
   `GdkColorState`, `GtkImage` or `GtkPicture` bindings, and
-  `gdk_memory_texture_new` has no colour-state variant. The C side has the
+  `gdk_memory_texture_new` has no color-state variant. The C side has the
   pieces (GDK 4.16+ `gdk_gl_texture_builder` with `set_color_state`; GDK
   4.22.5's `gdk_color_state_*` constructors — sRGB, sRGB-linear, rec2100-pq,
   rec2100-linear, oklab, oklch; notably **no** P3 constructor), but the Rust
@@ -28,10 +28,10 @@ installed crates and headers:
 **When GNOME lands the pieces (and gtk4-rs binds them), reimplement —
 Option C:**
 
-1. Once gtk4-rs binds `GdkColorState` plus a colour-state texture/snapshot
-   API (or GTK lands a native colour-managed `GtkImage`/`GtkPicture` path):
+1. Once gtk4-rs binds `GdkColorState` plus a color-state texture/snapshot
+   API (or GTK lands a native color-managed `GtkImage`/`GtkPicture` path):
    flip `color_state_carrier_available()` and route the preview through it —
-   file-space pixels *plus* their colour state go to the compositor, and the
+   file-space pixels *plus* their color state go to the compositor, and the
    worker-side sRGB conversion moves into the carrier (the cairo fallback
    keeps its conversion for toolkit versions without the carrier).
 2. Add the preview's GL upload path if the carrier is a
@@ -40,9 +40,9 @@ Option C:**
 3. Widget integration: move the preview off the manual cairo `DrawingArea`
    onto the bound widget, preserving SPEC §6's zoom/pan behaviour and §3's
    crop ghosts.
-4. Revisit Tier 2 (Ultra HDR gain maps) on top of it: a rec2100-PQ colour
+4. Revisit Ultra HDR gain maps on top of it: a rec2100-PQ color
    state is the carrier for gain-map-reconstructed highlights — the
-   P3 + gain-map photo that motivated Tier 1 was exactly this case, silently
+   P3 + gain-map photo that started the color work was exactly this case, silently
    crushed to SDR by today's save path.
 
 Do **not** attempt any of this before the bindings actually expose the API:
@@ -70,7 +70,7 @@ that is not").
 
 ## Completed on the `pipeline-experiments` branch (2026-12)
 
-- **Wide-gamut colour management (Tier 1, Option B)** — ICC detection at
+- **Wide-gamut color management (Option B)** — ICC detection at
   open (JPEG `APP2`/EXIF, PNG `iCCP`), profile-aware linear-light resampling
   via vendored lcms2 bindings (SPEC §11 exception), display-referred sRGB
   preview conversion, and profile re-embedding on save; profile-free sources
@@ -80,7 +80,7 @@ that is not").
 - **GEGL** evaluated and deferred — evidence, cost and revisit criteria in
   `doc/GEGL.md`; the decision is recorded in SPEC §11 (no §11 exception
   granted).
-- **Colour accuracy during image operations** — the plan and its rationale in
+- **Color accuracy during image operations** — the plan and its rationale in
   `doc/ColorFidelity.md`; implemented as linear-light, premultiplied-alpha
   resampling in `resize_image` with unit tests that fail loudly on a
   gamma-space regression (SPEC §3 Resize, §8).

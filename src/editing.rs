@@ -336,7 +336,7 @@ fn linear_to_srgb(c: f32) -> f32 {
 
 /// Decode an RGBA buffer into premultiplied linear-light floats (SPEC §3
 /// Resize): each RGB channel is sRGB-decoded and scaled by alpha, so the
-/// resampler mixes light and transparent pixels contribute no colour.
+/// resampler mixes light and transparent pixels contribute no color.
 /// (`Enlargeable` — which `Rgba<T>: Pixel` needs — is not publicly
 /// re-exported by the `image` crate, so this is a macro over both depths
 /// rather than a generic function.)
@@ -357,7 +357,7 @@ macro_rules! premultiply_linear {
 /// The caller is responsible for preserving the aspect ratio when both fields
 /// are linked; this function deliberately honours both values exactly.
 ///
-/// **Colour accuracy (SPEC §3 Resize):** the resampling filter mixes pixels in
+/// **Color accuracy (SPEC §3 Resize):** the resampling filter mixes pixels in
 /// *linear light* with *premultiplied alpha* — exactly what the `image` crate's
 /// own `resize` documents it expects ("assumes alpha pre-multiplication …
 /// typically assumes that the input is scene-linear light"). So for the 8/16-bit
@@ -438,13 +438,13 @@ pub fn resize_image(image: &DynamicImage, width: u32, height: u32) -> EditResult
         (ColorType::Rgba16, true) => DynamicImage::ImageRgba16(
             ImageBuffer::from_raw(width, height, out_raw16).expect("dims"),
         ),
-        // Unreachable: `deep` is derived from the colour type above.
+        // Unreachable: `deep` is derived from the color type above.
         _ => unreachable!(),
     };
     Ok(out)
 }
 
-/// Resize honouring the source's colour space (SPEC §3 Resize, wide-gamut
+/// Resize honouring the source's color space (SPEC §3 Resize, wide-gamut
 /// bullet). Profile-free sources take the byte-identical sRGB fast path
 /// ([`resize_image`]); profiled sources are decoded through their own ICC
 /// profile to 16-bit linear light *in the file's primaries*, filtered
@@ -553,7 +553,7 @@ fn resize_image_profiled(
         cs.encode_to_u8(&out_linear, &mut out_rgb8);
     }
 
-    // Repack into the source's colour type and depth.
+    // Repack into the source's color type and depth.
     let out = if deep {
         let mut raw = vec![0u16; out_pixels * channels];
         for i in 0..out_pixels {
@@ -821,7 +821,7 @@ mod tests {
     #[test]
     fn srgb_linear_conversion_roundtrips_every_u8_code() {
         // The decode→encode pair must be lossless on the 8-bit grid, or flat
-        // colours would drift by ±1 on every resize.
+        // colors would drift by ±1 on every resize.
         for v in 0u16..=255 {
             let c = f32::from(v) / 255.0;
             let back = (linear_to_srgb(srgb_to_linear(c)) * 255.0).round() as u16;
@@ -871,7 +871,7 @@ mod tests {
     fn resize_premultiplies_alpha_so_transparent_garbage_cannot_bleed() {
         // Left half opaque red; right half fully transparent carrying the
         // white garbage RGB that PNG files often store under alpha. Filtering
-        // must be premultiplied: the transparent half contributes no colour,
+        // must be premultiplied: the transparent half contributes no color,
         // and the boundary keeps pure red at a blended alpha.
         let img = RgbaImage::from_fn(16, 16, |x, _y| {
             if x < 8 {
@@ -1091,7 +1091,7 @@ mod tests {
     }
 
     #[test]
-    fn resize_preserves_flat_colours() {
+    fn resize_preserves_flat_colors() {
         // Three flat patches; Lanczos3 must not shift or swap channels in
         // patch interiors (edge mixing is a known, deferred concern).
         let img = RgbaImage::from_fn(96, 32, |x, _y| {
@@ -1122,7 +1122,7 @@ mod tests {
     }
 
     #[test]
-    fn rotate_and_flip_preserve_colours_exactly() {
+    fn rotate_and_flip_preserve_colors_exactly() {
         let image = sample_image();
         let orig = image.to_rgba8();
 

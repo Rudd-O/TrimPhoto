@@ -114,14 +114,14 @@ fn main() -> gtk::glib::ExitCode {
     application.run()
 }
 
-/// A decoded image plus the bytes, format and detected colour space it came
+/// A decoded image plus the bytes, format and detected color space it came
 /// from, so the Convert sliders can be seeded from the source's own encoding
-/// settings and the pipeline can colour-manage (SPEC §2).
+/// settings and the pipeline can color-manage (SPEC §2).
 struct LoadedSource {
     image: DynamicImage,
     format: ImageFormat,
     bytes: Vec<u8>,
-    /// The source's colour space, detected once at open (SPEC §2): it
+    /// The source's color space, detected once at open (SPEC §2): it
     /// travels with the decoded source for the whole session.
     color_space: ImageColorSpace,
 }
@@ -292,7 +292,7 @@ impl ZoomView {
             Rc::new(RefCell::new(None));
 
         let draw_state = state.clone();
-        // Theme flag for the crop exclusion scrim's colour (SPEC §3).
+        // Theme flag for the crop exclusion scrim's color (SPEC §3).
         let dark = adw::StyleManager::default().is_dark();
         area.set_draw_func(move |_area, cr, w, h| {
             let st = draw_state.borrow();
@@ -710,7 +710,7 @@ struct PulseBar {
 }
 
 /// White bold markup for the bar's label (SPEC §8): the track is dark in
-/// every theme, so the text cannot rely on the theme's foreground colour.
+/// every theme, so the text cannot rely on the theme's foreground color.
 /// Label texts are internal constants (SPEC §8) with no markup characters.
 fn bar_markup(text: &str) -> String {
     format!("<span foreground=\"#ffffff\" weight=\"600\">{text}</span>")
@@ -902,11 +902,11 @@ struct PipelinePlan {
 struct PipelineResult {
     /// Which run produced this; a poll only accepts its own run's result.
     generation: u64,
-    /// Post-operation, pre-encode pixels **in the source's colour space**;
+    /// Post-operation, pre-encode pixels **in the source's color space**;
     /// used to re-encode if the save format differs from the format the
     /// preview was encoded in.
     pixels: DynamicImage,
-    /// Encoded bytes for `format` — the colour profile is re-embedded at
+    /// Encoded bytes for `format` — the color profile is re-embedded at
     /// commit time (SPEC §4), so these bytes are the save's minus that step.
     encoded: Vec<u8>,
     format: ImageFormat,
@@ -917,7 +917,7 @@ struct PipelineResult {
     /// whole image a second time.
     preview: Option<DynamicImage>,
     dimensions: (u32, u32),
-    /// The source's detected colour space (SPEC §2/§4): the commit path
+    /// The source's detected color space (SPEC §2/§4): the commit path
     /// re-embeds its profile into whatever bytes get written.
     color_space: ImageColorSpace,
 }
@@ -978,7 +978,7 @@ fn perform_pipeline(
     if stopped() {
         return Err("cancelled".to_string());
     }
-    // The colour space is detected once at open (SPEC §2) and travels with
+    // The color space is detected once at open (SPEC §2) and travels with
     // the cached source; the fallback read re-detects from the same bytes.
     let (mut image, color_space) = match cached {
         Some(src) => (src.image.clone(), src.color_space.clone()),
@@ -1048,7 +1048,7 @@ fn perform_pipeline(
     };
 
     // Display-referred preview (SPEC §8): the cairo surface shows sRGB, so a
-    // profiled source's preview pixels are converted from the file's colour
+    // profiled source's preview pixels are converted from the file's color
     // space before upload. sRGB sources keep the byte-identical path — the
     // preview stays `None` and the poll reuses `pixels` by reference.
     let preview = if color_space.is_srgb() {
@@ -1057,7 +1057,7 @@ fn perform_pipeline(
         Some(
             color_space
                 .display_referred(preview.as_ref().unwrap_or(&image))
-                .expect("profiled colour space always has a display transform"),
+                .expect("profiled color space always has a display transform"),
         )
     };
 
@@ -1580,9 +1580,9 @@ impl Controller {
             };
             (source_file.clone(), bytes, eff)
         };
-        // Re-embed the source's colour profile into the saved bytes
+        // Re-embed the source's color profile into the saved bytes
         // (SPEC §4): whatever the output format, a profiled source saves
-        // with the colour space it was opened with.
+        // with the color space it was opened with.
         let bytes = embed_color_profile(&bytes, out_fmt, &result.color_space);
 
         // Overwrite confirmation, except when saving over the open document

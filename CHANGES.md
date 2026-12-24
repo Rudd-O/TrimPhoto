@@ -2,17 +2,27 @@
 
 ## Unreleased
 
-- **Wide-gamut colour management (Tier 1, Option B)**: opened images get
-  their colour space detected from the file (JPEG `APP2 ICC_PROFILE` /
+- **Wide-gamut color management (Option B)**: opened images get
+  their color space detected from the file (JPEG `APP2 ICC_PROFILE` /
   EXIF `ColorSpace` fallback, PNG `iCCP`, sRGB assumed otherwise); profiled
   sources resample through their own ICC profile — lcms2 via the vendored
   `vendor/lcms2` bindings, a SPEC §11 exception — in linear light in the
   file's primaries, previews are converted to sRGB for the display-referred
   cairo surface, and saves re-embed the source profile (JPEG `APP2`, PNG
   `iCCP`). Profile-free sources keep the byte-identical sRGB fast path. The
-  colour-state GL carrier isn't reachable through gtk4-rs 0.11.5 — probe +
+  color-state GL carrier isn't reachable through gtk4-rs 0.11.5 — probe +
   seam in `src/display.rs`, carrier + Option-C reimplementation tracked in
   TODO.md (doc/ColorFidelity.md).
+- End-to-end color fixture tests (`tests/color_fixture.rs`): synthetic
+  Display P3 / Adobe RGB files — profiles built with lcms2, real containers,
+  no user data — run the whole pipeline (detect → managed resize → display
+  preview → save → re-detect), including a mutation-verified transfer-
+  function fingerprint (gamma-2.2 midtone ≈186 vs sRGB ≈188) that fails
+  loudly if the managed path degrades to "treat everything as sRGB".
+- README: a wide-color-gamut/HDR note under Using TrimPhoto (wide gamut is
+  color-managed; HDR opens but previews and saves as SDR until gain-map
+  support lands), the WYSIWYG sentence in the intro, and `lcms2-devel` added
+  to the from-source build requirements.
 - Resizing now filters in **linear light with premultiplied alpha** (sRGB
   decoded before the filter, re-encoded after; 16-bit sources stay 16-bit;
   1:1 is the byte-identical identity), so reductions no longer darken
@@ -31,7 +41,7 @@
   the `dnf install` line for anything missing.
 - GEGL evaluated and **deferred**: the Rust bindings exist on crates.io but
   are not packaged for Fedora, the app's fixed linear pipeline needs none of
-  GEGL's graph machinery, and its colour-accuracy win landed natively
+  GEGL's graph machinery, and its color-accuracy win landed natively
   instead. Evidence, cost and revisit criteria in doc/GEGL.md; SPEC §11
   records the decision.
 - Pinch-to-zoom wiring code-verified against SPEC §6 (centroid zoom, wheel-

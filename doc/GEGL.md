@@ -59,12 +59,12 @@ TrimPhoto's reality (SPEC §3, §8, §12):
   chain off-thread with cancellation — ROI/tile machinery would only pay off
   for canvases that do not fit in RAM, which is not our target (30-megapixel
   JPEGs are the stated worst case, and they fit);
-- the colour-accuracy goal — GEGL's headline quality win — is achievable
+- the color-accuracy goal — GEGL's headline quality win — is achievable
   without the engine: `doc/ColorFidelity.md` implements exactly what babl
   does internally (linear-light, premultiplied filtering) on top of the
   `image` crate we already have, with unit tests proving it;
 - the "way more operations in the future" goal is real but speculative; when
-  it arrives (curves, colour adjustments, compositing), the operation count —
+  it arrives (curves, color adjustments, compositing), the operation count —
   not the pipeline shape — is what grows, and that argues for revisiting.
 
 ## What adoption would cost

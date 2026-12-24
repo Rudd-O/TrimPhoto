@@ -50,7 +50,7 @@ without discussion.
 - The command-line path is unchanged: a first argument opens straight into
   the editor, and a load failure there is a toast (§5), not the pop-up.
 - Loading is **asynchronous** (see §5); the window must not block on decode.
-- **Colour space detection (must):** when a file is opened its colour space is
+- **Color space detection (must):** when a file is opened its color space is
   detected from the file itself — a JPEG `APP2 ICC_PROFILE` segment or a PNG
   `iCCP` chunk carries an ICC profile; a JPEG without one falls back to its
   EXIF `ColorSpace` tag (1 = sRGB, 2 = Adobe RGB; 65535/missing = uncalibrated,
@@ -137,16 +137,16 @@ operates on the cropped region).
   size while insets are set), for quick reductions without typing. **1:1** is
   Resize's reset: it puts both spinners back on the effective base.
 - resizing overwrites the source in place and preserves the source format.
-- **Colour-accurate resampling (must):** the resampling filter mixes pixel
+- **Color-accurate resampling (must):** the resampling filter mixes pixel
   values in **linear light**, never in gamma-encoded sRGB: each channel is
   decoded sRGB → linear before the filter runs and re-encoded linear → sRGB
   after, so averaging cannot darken midtones or shift hues the way gamma-space
   filtering does. Alpha is filtered **premultiplied** — a transparent pixel
-  contributes no colour to its neighbours — and unpremultiplied on the way
+  contributes no color to its neighbours — and unpremultiplied on the way
   out. The source's bit depth is preserved (an 8-bit source resizes to 8-bit,
   a 16-bit source to 16-bit), and a **1:1 resize is the identity**, byte for
   byte. The rationale and the measured behaviour live in
-  `doc/ColorFidelity.md`; the preview-side rule is §8's colour-fidelity
+  `doc/ColorFidelity.md`; the preview-side rule is §8's color-fidelity
   bullet.
 - **Wide-gamut sources (must):** when the source carries an ICC profile (§2),
   the decode/encode pair is that profile's own — lcms2 transforms the samples
@@ -229,7 +229,7 @@ Ordered **after** Resize, never before, and as **two separate operations**:
   Both are GActions (`app.save`, `app.save-as`); the Apply / Save as buttons
   mirror the actions' enabled state, so the accelerator is insensitive exactly
   when the button is.
-- **Colour profile preservation (must):** a saved file carries the colour
+- **Color profile preservation (must):** a saved file carries the color
   space it was opened with: the source's ICC profile is re-embedded in the
   output — JPEG `APP2 ICC_PROFILE` segments, PNG `iCCP` chunk — whether the
   bytes come from the pipeline's encoded result or a fresh re-encode, and
@@ -347,25 +347,25 @@ pipeline**, recomputed whenever anything that affects it changes:
   resolution makes the preview visibly softer/blockier when enlarged, and
   converting shows the target format's artifacts. A poll only ever accepts its
   own run's result, so a stale in-RAM result can never mask a new one.
-- **Colour fidelity, resampling (must):** Resize filters in linear light with
+- **Color fidelity, resampling (must):** Resize filters in linear light with
   premultiplied alpha (§3 Resize): the preview of a resized image must never
   show the darkening/muddying that gamma-space averaging produces, and
-  transparent pixels must never bleed colour into opaque ones.
-- **Colour fidelity (must):** the preview must not shift the source's colours.
+  transparent pixels must never bleed color into opaque ones.
+- **Color fidelity (must):** the preview must not shift the source's colors.
   Decoded pixels arrive in the `image` crate's RGBA order, but a cairo
   `ImageSurface` in `ARgb32` format stores `0xAARRGGBB` in *native* byte order
   — B,G,R,A on little-endian machines — so the buffer handed to the surface
   must be converted to that layout before upload. Feeding RGBA order straight
   through swaps red and blue on screen; the conversion lives in
   `rgba_to_cairo_argb32` and is unit-tested.
-- **Colour fidelity, display-referred preview (must):** the cairo surface is
+- **Color fidelity, display-referred preview (must):** the cairo surface is
   display-referred — it shows sRGB. For a profiled source the worker converts
-  the preview pixels from the file's colour space to sRGB (lcms2, perceptual
-  intent: out-of-gamut colours are compressed into the display gamut, not
+  the preview pixels from the file's color space to sRGB (lcms2, perceptual
+  intent: out-of-gamut colors are compressed into the display gamut, not
   hard-clipped) **before** upload, on the worker thread; sRGB sources skip the
   conversion and keep the byte-identical path. The commit path is unaffected:
-  saved pixels stay in the file's own colour space (§4). This conversion is
-  the display-referred fallback of the agreed Option B; a colour-state-
+  saved pixels stay in the file's own color space (§4). This conversion is
+  the display-referred fallback of the agreed Option B; a color-state-
   carrying GL carrier (GDK 4.16+ `GdkGLTextureBuilder`/`GdkColorState`) is
   not reachable through gtk4-rs 0.11.5's bindings — the capability probe in
   `src/display.rs` reports that — and the carrier work is tracked in
@@ -429,7 +429,7 @@ button, `Ctrl+Q`, the session manager, or `gtk_application_quit` — are
 - JPEG quality detection reads only the DQT marker — no decoding or
   re-encoding; PNG encodes at a fixed maximum effort (SPEC §7), so nothing is
   estimated for it at all.
-- **Colour management uses lcms2** (Little CMS 2) through vendored Rust
+- **Color management uses lcms2** (Little CMS 2) through vendored Rust
   bindings in `vendor/lcms2` — a §11 exception. Profile detection (JPEG
   `APP2 ICC_PROFILE` segment reassembly, PNG `iCCP` zlib inflate via
   `miniz_oxide`, EXIF `ColorSpace` fallback) and profile re-embedding (JPEG
@@ -457,13 +457,13 @@ be listed under this section.
   four crates or packaging them upstream, plus a rewrite of the pipeline onto
   GObjects. TrimPhoto's operation list is a fixed linear chain (crop →
   resize → rotate/flip → convert) that needs none of GEGL's non-destructive
-  graph, ROI or tiled-buffer machinery, and the colour-accuracy advantage
+  graph, ROI or tiled-buffer machinery, and the color-accuracy advantage
   GEGL offers is captured natively instead (linear-light resampling, §3 /
   §8). The full evaluation and the criteria for revisiting the decision live
   in `doc/GEGL.md`.
 - **lcms2 bindings — vendored in-tree (exception granted 2026-12).** The
   crates.io lcms bindings are not packaged for Fedora, and TrimPhoto needs
-  real colour management (ICC profiles: primaries + transfer functions) for
+  real color management (ICC profiles: primaries + transfer functions) for
   wide-gamut sources (§2, §3, §8, §10), so the project vendors its own thin
   FFI layer — `vendor/lcms2`, a path dependency — over the *system* lcms2
   library (Fedora: `lcms2-devel` at build time, `lcms2` at runtime;
@@ -494,6 +494,6 @@ added without revisiting this spec:
   or offers a permissive option inside a multiple license. The GTK4 /
   libadwaita Rust bindings are MIT; the system GTK4 / libadwaita libraries
   they link against dynamically are LGPL-2.1-or-later, which is compatible.
-  The colour-management library lcms2 is MIT-style licensed; the vendored
+  The color-management library lcms2 is MIT-style licensed; the vendored
   `vendor/lcms2` bindings are project code (GPL-3.0-or-later, like the rest
   of the tree). Nothing in the tree is GPL-2.0-only or AGPL.

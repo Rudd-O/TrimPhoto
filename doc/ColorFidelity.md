@@ -1,12 +1,12 @@
-# Colour accuracy during image operations — the plan (and what shipped)
+# Color accuracy during image operations — the plan (and what shipped)
 
 TODO item, resolved 2026-12. This records *why* resizing used to drift in
-colour, what the plan was, and what the code does now (SPEC §3 Resize and
+color, what the plan was, and what the code does now (SPEC §3 Resize and
 §8's resampling bullet are the normative statement).
 
 ## The problem
 
-Naive resampling distorts colour in four distinct ways:
+Naive resampling distorts color in four distinct ways:
 
 1. **Averaging in the wrong space.** PNG/JPEG pixels are gamma-encoded sRGB.
    Filtering those codes directly (averaging, Lanczos lobes, …) skews
@@ -18,7 +18,7 @@ Naive resampling distorts colour in four distinct ways:
    independently mixes that garbage into neighbouring opaque pixels —
    fringing and haze along every alpha edge.
 3. **Edge bleeding / halos.** Wide filters (Lanczos) mix across hard
-   boundaries; this is inherent to the filter choice, not to the colour
+   boundaries; this is inherent to the filter choice, not to the color
    space, and is bounded (Lanczos3 is the quality/blur middle ground we keep).
 4. **Aliasing and compression artifacts.** Downscaling without proper
    pre-filtering folds high frequencies into moiré; resizing an already
@@ -36,7 +36,7 @@ what it expects from the caller:
 > non-constant alpha. This method typically assumes that the input is
 > scene-linear light. If it is not, color distortion may occur.
 
-For reference on the other stacks: **GdkPixbuf** does no colour-managed
+For reference on the other stacks: **GdkPixbuf** does no color-managed
 resampling at all (it samples codes; that is why gdk-pixbuf-based pipelines
 show the same darkening). **GIMP/GEGL** avoid the problem structurally: babl
 converts everything to a 32-bit *linear-light* float format and GeglBuffer
@@ -49,7 +49,7 @@ Do what GEGL does internally, without GEGL (see `doc/GEGL.md` for why the
 engine itself was deferred):
 
 1. **Decode sRGB → linear light** (IEC 61966-2-1 piecewise curve) per channel.
-2. **Premultiply by alpha** — transparent pixels contribute zero colour.
+2. **Premultiply by alpha** — transparent pixels contribute zero color.
 3. **Resample in linear float** with Lanczos3 (the `image` crate's filter,
    fed exactly the input format it documents).
 4. **Unpremultiply, clamp, re-encode linear → sRGB** at the *source's* bit
@@ -65,7 +65,7 @@ boundary.
 ## Test evidence (src/editing.rs, `cargo test --lib`)
 
 - `srgb_linear_conversion_roundtrips_every_u8_code` — the decode→encode pair
-  is lossless on the whole 8-bit grid, so flat colours never drift by ±1.
+  is lossless on the whole 8-bit grid, so flat colors never drift by ±1.
 - `srgb_linear_known_values` — anchors the curve (128/255 sRGB ≈ 0.2158
   linear; linear 0.5 → ≈ 188/255 sRGB).
 - `resize_blends_in_linear_light_not_gamma_space` — a 1-px black/white
@@ -79,7 +79,7 @@ boundary.
 - `resize_preserves_bit_depth` — 16-bit sources come out 16-bit, values
   intact.
 - `resize_to_same_dimensions_is_byte_identical` — the 1:1 identity.
-- Pre-existing `resize_preserves_transparency`, `resize_preserves_flat_colours`
+- Pre-existing `resize_preserves_transparency`, `resize_preserves_flat_colors`
   and the integration suite keep passing unchanged.
 
 ## Cost & known boundaries
@@ -93,16 +93,16 @@ boundary.
 - **Encode path untouched:** JPEG quality handling, alpha-composite-onto-white
   and PNG effort are unchanged — this plan is about *resampling* only.
 - Items 3 and 4 of the problem list (halos, moiré, JPEG artifact amplification)
-  are filter/source properties, not colour-space errors; Lanczos3 plus the
+  are filter/source properties, not color-space errors; Lanczos3 plus the
   unchanged encode path is the agreed trade-off.
 
-## Tier 1: wide-gamut colour management (2026-12, shipped)
+## Wide-gamut color management (2026-12, shipped)
 
 The sRGB-linear path above assumes every source is sRGB. Wide-gamut sources
 break that assumption in three places, all fixed together (SPEC §2, §3, §4,
 §8, §10):
 
-1. **Detection.** The colour space is read from the file itself: a JPEG
+1. **Detection.** The color space is read from the file itself: a JPEG
    `APP2 ICC_PROFILE` segment (reassembled from its seq-ordered chunks) or a
    PNG `iCCP` chunk (zlib-inflated via `miniz_oxide`); a JPEG without a
    profile falls back to its EXIF `ColorSpace` tag (1 = sRGB, 2 = Adobe RGB);
@@ -119,10 +119,10 @@ break that assumption in three places, all fixed together (SPEC §2, §3, §4,
    *its* curve, not sRGB's.
 3. **Display & save.** The cairo preview surface is display-referred (sRGB),
    so profiled sources get their preview pixels converted file-space → sRGB
-   (lcms2, perceptual intent — out-of-gamut colours compress into the display
+   (lcms2, perceptual intent — out-of-gamut colors compress into the display
    gamut rather than clip) on the worker before upload; the commit path keeps
    file-space pixels and re-embeds the source profile into the saved bytes
-   (JPEG `APP2`, PNG `iCCP`), so a saved file keeps the colour space it was
+   (JPEG `APP2`, PNG `iCCP`), so a saved file keeps the color space it was
    opened with.
 
 The engine is the vendored lcms2 bindings (`vendor/lcms2`, a SPEC §11
@@ -130,10 +130,10 @@ exception — the crates.io bindings are not packaged for Fedora; the C library
 is the system `lcms2`, MIT-style, dynamically linked).
 
 The display hand-off is **Option B**: the display-referred cairo fallback
-ships fully wired, but a *colour-state-carrying* carrier (GDK 4.16+
+ships fully wired, but a *color-state-carrying* carrier (GDK 4.16+
 `GdkGLTextureBuilder`/`GdkColorState`) is not reachable through gtk4-rs
 0.11.5's bindings — no `GdkGLTexture`/`GdkColorState`/`GtkImage`/`GtkPicture`
-bindings exist, and `gdk_memory_texture_new` has no colour-state variant.
+bindings exist, and `gdk_memory_texture_new` has no color-state variant.
 `src/display.rs` carries the capability probe and the seam; TODO.md tracks
 the carrier and the Option-C reimplementation for when GNOME lands the
 pieces.
@@ -150,9 +150,9 @@ pieces.
   sRGB profile decodes 128 to ≈ 0.2158 linear, anchoring the TRC direction.
 - `display_conversion_maps_wide_gamut_into_srgb` — out-of-gamut P3 red lands
   on the sRGB boundary without contamination; neutrals survive exactly; a
-  saturated P3 colour is remapped (the preview path colour-manages, it does
+  saturated P3 color is remapped (the preview path color-manages, it does
   not pass bytes through).
-- `managed_resize_preserves_flat_colours_and_mixes_in_linear_light` — an
+- `managed_resize_preserves_flat_colors_and_mixes_in_linear_light` — an
   Adobe RGB flat grey survives the round trip ±1, and a red/green
   checkerboard downscaled 2:1 lands at ≈ 186 (linear-light mixing through
   gamma 2.2), not the ≈ 128 gamma-space averaging gives.
@@ -162,4 +162,31 @@ pieces.
   keeps alpha untouched.
 - The sRGB fast path's own suite (`resize_to_same_dimensions_is_byte_identical`
   and friends) is unchanged and still green: profile-free behaviour is
-  byte-identical to pre-Tier-1.
+  byte-identical to what shipped before color management.
+
+### End-to-end fixture suite (tests/color_fixture.rs, plain `cargo test`)
+
+Synthetic-by-construction — a Display P3 profile built with lcms2 and a
+wide-gamut patch image encoded into real JPEG/PNG containers (plus an EXIF
+`ColorSpace = 2` JPEG with no profile at all), run through the whole pipeline
+the UI uses: detect → decode → managed resize → display-referred preview →
+save → re-detect. No real user files, no display.
+
+- `jpeg_fixture_runs_the_whole_pipeline` — detection reports the exact
+  profile; the preview moves the saturated patch (≥8/255 total shift) while
+  the grey holds (≤2); the save re-detects with the same profile bytes; the
+  same pixels *without* the profile are assumed sRGB (the contrast case).
+- `png_fixture_is_lossless_in_file_space_end_to_end` — PNG decode and save
+  round trips are byte-exact (the pipeline never gamut-shifts file-space
+  pixels), and 16-bit depth survives detect → resize → save → decode without
+  a downcast.
+- `adobe_rgb_resize_lands_on_the_gamma_2_2_midtone` — the transfer-function
+  fingerprint: the black/white checkerboard that gives ≈188 through the sRGB
+  fast path must give ≈186 (band 184..187) through the Adobe RGB managed
+  path. Flat colors and 0/255 endpoints are TRC-invariant, so this midtone
+  edge is the only assertion that catches a managed path silently degrading
+  to "treat everything as sRGB" — mutation-verified: forcing the managed
+  path onto the sRGB filter makes it fail with `[188, 188, 188]`.
+- `exif_adobe_rgb_fixture_is_not_assumed_srgb` — the EXIF fallback runs the
+  whole pipeline with its gamma-2.2 TRC honoured, and the save carries the
+  color space as a real ICC profile.

@@ -1,12 +1,12 @@
-//! Colour management for TrimPhoto (SPEC §3, §8, §10).
+//! Color management for TrimPhoto (SPEC §3, §8, §10).
 //!
-//! Tier 1 of the wide-gamut plan: every opened image's colour space is
+//! Wide-gamut color management: every opened image's color space is
 //! detected from the file itself — an ICC profile in the container (JPEG
 //! `APP2 ICC_PROFILE`, PNG `iCCP`), with an EXIF `ColorSpace` fallback for
 //! JPEGs that carry no profile — and all resampling then happens in linear
 //! light *in the file's own primaries*, so gamma-space mixing never touches
 //! a wide-gamut source. On save the profile is re-embedded (JPEG `APP2`,
-//! PNG `iCCP`), so a saved file keeps the colour space it was opened with.
+//! PNG `iCCP`), so a saved file keeps the color space it was opened with.
 //!
 //! Files without a profile are treated as sRGB (the PNG specification's
 //! default; for JPEG the long-standing convention), which keeps the common
@@ -38,7 +38,8 @@ pub enum Source {
 
 struct Inner {
     /// `None` for the sRGB fast path: no lcms handles at all, so `srgb()`
-    /// costs nothing and behaves byte-identically to the pre-tier-1 code.
+    /// costs nothing and behaves byte-identically to the pre-color-management
+    /// code.
     profile: Option<Arc<cms::Profile>>,
     /// The same-primaries / identity-TRC virtual profile the transforms go
     /// through. Owned here — never read — so the transforms' raw pointers
@@ -56,7 +57,7 @@ struct Inner {
     source: Source,
 }
 
-/// A detected colour space for one opened image.
+/// A detected color space for one opened image.
 #[derive(Clone)]
 pub struct ImageColorSpace {
     inner: Arc<Inner>,
@@ -80,7 +81,7 @@ impl ImageColorSpace {
         }
     }
 
-    /// Detect the colour space of `bytes` in `format` (SPEC §2, §10).
+    /// Detect the color space of `bytes` in `format` (SPEC §2, §10).
     pub fn detect(bytes: &[u8], format: ImageFormat) -> ImageColorSpace {
         let icc = match format {
             ImageFormat::Jpeg => extract_jpeg_icc(bytes),
@@ -836,8 +837,8 @@ mod tests {
         for (o, g) in grey.iter().zip([128u8; 3]) {
             assert!(o.abs_diff(g) <= 2, "grey: {grey:?}");
         }
-        // A saturated P3 colour inside neither boundary is remapped, proving
-        // the preview path colour-manages rather than passing bytes through.
+        // A saturated P3 color inside neither boundary is remapped, proving
+        // the preview path color-manages rather than passing bytes through.
         let warm = cs.display_u8(&[200, 50, 50]).expect("display transform");
         assert!(
             warm.iter()
@@ -910,14 +911,14 @@ mod tests {
         assert!(p[0] >= 250 && p[1] < 32 && p[2] < 32, "red: {p:?}");
         assert_eq!(p[3], 255);
         // Alpha passes through untouched; the (invisible) RGB of a fully
-        // transparent pixel is colour-managed like any other — harmless,
+        // transparent pixel is color-managed like any other — harmless,
         // since the preview surface blends it away.
         let q = out.get_pixel(1, 0);
         assert_eq!(q[3], 0);
     }
 
     #[test]
-    fn managed_resize_preserves_flat_colours_and_mixes_in_linear_light() {
+    fn managed_resize_preserves_flat_colors_and_mixes_in_linear_light() {
         // Adobe RGB (gamma 2.2, EXIF `ColorSpace = 2`'s space) — a TRC that
         // differs from sRGB's, so the profile path is really exercised.
         let cs = ImageColorSpace::from_profile_bytes(adobe_rgb_profile(), Source::ExifAdobeRgb)
