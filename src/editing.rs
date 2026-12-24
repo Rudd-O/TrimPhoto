@@ -93,26 +93,69 @@ pub fn flatten_onto_white(image: &DynamicImage) -> DynamicImage {
 /// compression effort (SPEC §7).  Other formats use the encoder defaults. Images with alpha are composited onto
 /// white first when the target is JPEG (SPEC §3).
 pub fn encode_image(image: &DynamicImage, format: ImageFormat, quality: u8) -> EditResult<Vec<u8>> {
-    let mut cursor = Cursor::new(Vec::new());
+    let mut out = Vec::new();
+    let encoded = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    encode_image_streaming(image, format, quality, &mut out, &encoded)?;
+    Ok(out)
+}
 
+/// Encode into `out`, counting every byte the encoder flushes into `encoded`
+/// (SPEC §8: the commit bar advances *during* the encode — the JPEG/PNG
+/// encoders write incrementally, so a counting sink turns that into visible
+/// progress instead of a bar sitting still for the length of a large encode).
+pub fn encode_image_streaming(
+    image: &DynamicImage,
+    format: ImageFormat,
+    quality: u8,
+    out: &mut Vec<u8>,
+    encoded: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> EditResult<()> {
     match format {
         ImageFormat::Jpeg => {
+            let mut sink = ProgressSink { out, encoded };
             flatten_onto_white(image).write_with_encoder(JpegEncoder::new_with_quality(
-                &mut cursor,
+                &mut sink,
                 quality.clamp(1, 100),
             ))?;
         }
         ImageFormat::Png => {
+            let mut sink = ProgressSink { out, encoded };
             image.write_with_encoder(PngEncoder::new_with_quality(
-                &mut cursor,
+                &mut sink,
                 png_compression_type(100), // max effort, always (SPEC §7)
                 PngFilterType::Adaptive,
             ))?;
         }
-        _ => image.write_to(&mut cursor, format)?,
+        // Exotic formats need a seekable writer: encode to a cursor and count
+        // the bytes in one go (no incremental progress for those).
+        _ => {
+            let mut cursor = Cursor::new(Vec::new());
+            image.write_to(&mut cursor, format)?;
+            let bytes = cursor.into_inner();
+            out.extend_from_slice(&bytes);
+            encoded.fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    Ok(())
+}
+
+/// A `Write` sink that accumulates bytes and counts them for progress.
+struct ProgressSink<'a> {
+    out: &'a mut Vec<u8>,
+    encoded: &'a std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl std::io::Write for ProgressSink<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.out.extend_from_slice(buf);
+        self.encoded
+            .fetch_add(buf.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(buf.len())
     }
 
-    Ok(cursor.into_inner())
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Humanized byte count for the estimated-size tile (SPEC §7): integer bytes
@@ -337,17 +380,27 @@ impl PinchZoomTracker {
 /// surface swaps red and blue on screen. Big-endian native order is A,R,G,B;
 /// both layouts are handled here so the helper is correct on any target.
 pub fn rgba_to_cairo_argb32(rgba: &[u8]) -> Vec<u8> {
+    rgba_to_cairo_argb32_managed(rgba, &|| false).expect("an unmanaged conversion never cancels")
+}
+
+/// The same reorder, polling `stopped` every 64K pixels so a superseded
+/// worker winds down *inside* the loop (SPEC §8).  Returns `None` on
+/// cancellation instead of a buffer.
+pub fn rgba_to_cairo_argb32_managed(rgba: &[u8], stopped: &dyn Fn() -> bool) -> Option<Vec<u8>> {
     let little = cfg!(target_endian = "little");
     let (chunks, _remainder) = rgba.as_chunks::<4>();
     let mut out = Vec::with_capacity(rgba.len());
-    for px in chunks {
+    for (i, px) in chunks.iter().enumerate() {
+        if i & 0xFFFF == 0 && stopped() {
+            return None;
+        }
         if little {
             out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
         } else {
             out.extend_from_slice(&[px[3], px[0], px[1], px[2]]);
         }
     }
-    out
+    Some(out)
 }
 
 /// Cut `left`/`top`/`right`/`bottom` insets (source pixels) from the image,
@@ -1273,5 +1326,20 @@ mod tests {
         let est = estimate_encoded_size(&small, ImageFormat::Jpeg, 90).expect("estimate");
         let real = encode_image(&small, ImageFormat::Jpeg, 90).unwrap().len() as u64;
         assert_eq!(est, real, "small-image estimate is the exact encode");
+    }
+
+    #[test]
+    fn managed_argb32_conversion_honours_cancellation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let rgba = vec![7u8; 4 * 200_000];
+        let checks = AtomicUsize::new(0);
+        let out =
+            rgba_to_cairo_argb32_managed(&rgba, &|| checks.fetch_add(1, Ordering::Relaxed) >= 1);
+        assert!(out.is_none(), "a cancelled conversion returns no buffer");
+        assert!(checks.load(Ordering::Relaxed) >= 1);
+        // The unmanaged path still converts everything.
+        assert_eq!(rgba_to_cairo_argb32(&rgba).len(), rgba.len());
+        let never = rgba_to_cairo_argb32_managed(&rgba, &|| false).expect("not cancelled");
+        assert_eq!(never.len(), rgba.len());
     }
 }

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **The Saving… bar no longer sits still during the encode:** the encode
+  stage fills monotonically — flushed bytes where the encoder emits them
+  incrementally, else a pixel-calibrated time ramp — capped at 90 %, and the
+  write completes it to 100 % (SPEC §8).
+- **The preview bar names every phase and the handoff:** the preview build
+  reads **Preparing preview…**, and a superseded run winding down reads
+  **Restarting…** instead of pulsating a stage about to be discarded
+  (SPEC §8).
+- **Cancellation lands inside the preview build:** checks between the
+  display-referred transform, the pixel→cairo conversion and the premultiply
+  let a superseded worker wind down within one substep on large images
+  (SPEC §8); the lane gains a supersession oracle — the newest controls win.
 - **Quitting no longer waits on a preview pipeline:** closing the window
   cancels the in-flight worker and closes at once; only an in-flight save
   defers exit, and a quit requested mid-save is honoured when it completes

@@ -26,6 +26,41 @@ fi
 rm -rf "$ART"; mkdir -p "$ART/rt"
 drv() { python3 "$DRIVER" "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# Timing oracle (SPEC §8), measured from the app's own TRIMPHOTO_TIMING log —
+# an oracle, not a stopwatch: every pipeline start follows the last control
+# change by at least 550 ms, and populate (UI thread) never blocks over 1 s.
+timing_oracle() {
+    python3 - "$1" <<'PYEOF' \
+        || fail "a pipeline started < 550 ms after the last control change, or populate blocked the UI"
+import re, sys
+last = None
+cur = None
+bad = []
+pop = []
+for line in open(sys.argv[1]):
+    m = re.match(r"TRIMPHOTO-TIMING (schedule|start|populate_begin|populate_end) (\d+)", line)
+    if not m:
+        continue
+    ev, ms = m.group(1), int(m.group(2))
+    if ev == "schedule":
+        last = ms
+    elif ev == "start":
+        if last is not None and ms - last < 550:
+            bad.append(ms - last)
+        last = None
+    elif ev == "populate_begin":
+        cur = ms
+    elif ev == "populate_end" and cur is not None:
+        pop.append(ms - cur)
+        cur = None
+slow = [d for d in pop if d > 1000]
+print("timing oracle: every start >= 550 ms after the last control change; "
+      f"populate (UI thread) max {max(pop) if pop else -1} ms"
+      if not bad and not slow else
+      f"timing oracle: starts under 550 ms: {bad}; populate over 1000 ms: {slow}")
+sys.exit(1 if bad or slow else 0)
+PYEOF
+}
 # The helpers below hang off this shell's job list, not off the bus, so a
 # bare exit would leave them running: reap them all on the way out.  The X
 # server is deliberately NOT reaped: it is reused by the next run (one
@@ -126,39 +161,9 @@ import -window root "$ART/20-rotate-selected.png" 2>/dev/null || true
 drv wait-save-state sensitive 30 || fail "Save never enabled after selecting a rotation"
 drv wait-bar-gone 10 || fail "the progress bar outlived the successful run"
 
-# The coalescing window's lower bound, measured from the app's own timing log
-# (TRIMPHOTO_TIMING): every pipeline start follows the last control change by
-# at least 550 ms (SPEC §8) — an oracle, not a stopwatch.
-python3 - "$ART/app-ops.log" <<'PYEOF' \
-    || fail "a pipeline started < 550 ms after the last control change, or populate blocked the UI"
-import re, sys
-last = None
-cur = None
-bad = []
-pop = []
-for line in open(sys.argv[1]):
-    m = re.match(r"TRIMPHOTO-TIMING (schedule|start|populate_begin|populate_end) (\d+)", line)
-    if not m:
-        continue
-    ev, ms = m.group(1), int(m.group(2))
-    if ev == "schedule":
-        last = ms
-    elif ev == "start":
-        if last is not None and ms - last < 550:
-            bad.append(ms - last)
-        last = None
-    elif ev == "populate_begin":
-        cur = ms
-    elif ev == "populate_end" and cur is not None:
-        pop.append(ms - cur)
-        cur = None
-slow = [d for d in pop if d > 1000]
-print("timing oracle: every start >= 550 ms after the last control change; "
-      f"populate (UI thread) max {max(pop) if pop else -1} ms"
-      if not bad and not slow else
-      f"timing oracle: starts under 550 ms: {bad}; populate over 1000 ms: {slow}")
-sys.exit(1 if bad or slow else 0)
-PYEOF
+# The coalescing window's lower bound and the UI-thread populate ceiling come
+# from the timing_oracle above (SPEC §8).
+timing_oracle "$ART/app-ops.log"
 
 dims_before="$(identify -format '%wx%h' "$WORK/photo.png")"
 w="${dims_before%x*}"; h="${dims_before#*x}"
@@ -268,6 +273,45 @@ done
     || fail "the window stayed open 2 s after close while a pipeline ran (SPEC §4/§8)"
 import -window root "$ART/24-closed.png" 2>/dev/null || true
 
+# --- supersession (SPEC §8): a control change while a pipeline runs
+# --- supersedes it, and the accepted result must be the newest controls —
+# --- never a stale run's.  A 6000x4000 fixture keeps the first pipeline in
+# --- flight long enough that the second click lands mid-run.  The oracle is
+# --- the file on disk: a stale 90° result would save swapped dimensions,
+# --- the accepted 180° result saves the original ones.
+kill "$APP_PID" 2>/dev/null || true
+wait "$APP_PID" 2>/dev/null || true
+SUP="$ART/supersede"
+mkdir -p "$SUP"
+# A JPEG fixture: the supersession pipeline is long (24 MP), but the *save*
+# stays inside the lane's oracle window — a max-effort PNG encode of this
+# size would take minutes and the oracle would fire on a healthy app.
+magick -size 6000x4000 plasma:fractal "$SUP/photo.jpg"
+env XDG_RUNTIME_DIR="$ART/rt" DISPLAY="$DISP" TRIMPHOTO_TIMING=1 "$BIN" "$SUP/photo.jpg" \
+    > "$ART/app-sup.log" 2>&1 &
+APP_PID=$!
+drv wait-app || fail "the editor window never appeared for the supersession run (see $ART/app-sup.log)"
+drv wait-pane-ready 60 || fail "the load never populated the pane before the supersession run clicked"
+drv click-button "90°" || fail "could not select a rotation in the supersession run"
+drv wait-bar "…" 30 || fail "the progress bar never appeared in the supersession run"
+drv click-button "180°" || fail "could not supersede the run with a second rotation"
+drv wait-save-state sensitive 60 || fail "Save never enabled after the supersession"
+drv wait-bar-gone 10 || fail "the progress bar outlived the supersession run"
+timing_oracle "$ART/app-sup.log"
+dims_sup_before="$(identify -format '%wx%h' "$SUP/photo.jpg")"
+mtime_before="$(stat -c %Y "$SUP/photo.jpg")"
+drv click-button "Save" || fail "could not click Save after the supersession"
+rewrote=0
+for _ in $(seq 1 60); do
+    [ "$(stat -c %Y "$SUP/photo.jpg" 2>/dev/null)" != "$mtime_before" ] && { rewrote=1; break; }
+    sleep 0.5
+done
+[ "$rewrote" = 1 ] || fail "the post-supersession save never landed on disk"
+dims_sup="$(identify -format '%wx%h' "$SUP/photo.jpg")"
+[ "$dims_sup" = "$dims_sup_before" ] \
+    || fail "the supersession run saved $dims_sup instead of $dims_sup_before: a stale 90° result won"
+import -window root "$ART/25-superseded.png" 2>/dev/null || true
+
 # --- launched with no file: the chooser appears and a good pick opens the
 # --- editor (SPEC §2).  Opt-in (TRIMPHOTO_E2E_CHOOSER=1): on some stacks the
 # --- portal's chooser window never joins the run's accessibility bus, so the
@@ -329,5 +373,5 @@ done
 [ "$exited" = 1 ] || fail "the app did not exit after the pop-up was dismissed"
 fi
 
-echo "OK: frame up, Save gating, bar + timing oracles, rotate+save round-trip, read-only error path, close-while-pipeline exit; evidence in $ART"
+echo "OK: frame up, Save gating, bar + timing oracles, rotate+save round-trip, read-only error path, close-while-pipeline exit, supersession; evidence in $ART"
 kill "$APP_PID" 2>/dev/null || true

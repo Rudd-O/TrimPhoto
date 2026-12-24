@@ -343,9 +343,12 @@ pipeline**, recomputed whenever anything that affects it changes:
   other cancelled result — it updates nothing, does not flicker the bar off,
   and never enables Apply / Save as (§4).  Checks are not only between
   stages: the profiled resize polls the flag inside its own per-pixel loops
-  (source unpack, premultiply, output conversion, repack); only monolithic
-  library calls — the Lanczos3 resample, DEFLATE, the lcms2 transforms — run
-  to completion, and they bound cancellation latency.
+  (source unpack, premultiply, output conversion, repack), and the preview
+  build checks between its substeps (display-referred transform, pixel→cairo
+  conversion, premultiply) so a superseded worker winds down within one
+  substep; only the monolithic library calls inside those loops — the
+  Lanczos3 resample, DEFLATE, the lcms2 transforms — run to completion, and
+  they bound cancellation latency.
 - **No per-pixel work on the UI thread:** the pixel→cairo conversion — and,
   for profiled sources, the display-referred transform — runs on the load or
   pipeline worker; the UI thread only swaps the prepared pixmap in (a pointer
@@ -381,11 +384,20 @@ pipeline**, recomputed whenever anything that affects it changes:
   bar's silhouette**; the bar measures itself around its label (≈1.5 em
   tall for one line). While a pipeline runs the label is the
   operation running *right now*, with an ellipsis (**Crop…**, then
-  **Resize…**, **Rotate…**, **Flip…**, **Convert…**), updated as the worker
-  advances its stages; while a load runs (§5) it reads **Loading…**. During
-  a commit the bar **must not** pulsate: it holds at 0 % through the encode
-  and fills determinately from 0 to 100 % through the write while its text
-  reads **Saving…**.  Encode and write both run **off the UI thread** — no
+  **Resize…**, **Rotate…**, **Flip…**, **Convert…**, and the preview build's
+  **Preparing preview…** — the display-referred transform plus pixel
+  conversion, the long tail on large sources), updated as the worker
+  advances its stages; while a run is superseded and the newest has not been
+  dispatched yet the bar reads **Restarting…** — the dying run's stage is
+  about to be discarded, so naming it would misdescribe what is running;
+  while a load runs (§5) it reads **Loading…**. During
+  a commit the bar **must not** pulsate: it reads **Saving…** and advances
+  determinately across the whole commit — the encode portion fills
+  monotonically, against flushed encoded bytes where the encoder emits them
+  incrementally and against an elapsed-time ramp scaled to the image's pixel
+  count otherwise, capped at 90 % so a large encode never leaves the bar
+  sitting still; the write portion completes it to 100 %.  Encode and write
+  both run **off the UI thread** — no
   commit stage freezes the window (the encode once ran on the main thread and
   hung the app for seconds on large images).
 - **Text placement (must):** any progress / pulsating bar's state / operation

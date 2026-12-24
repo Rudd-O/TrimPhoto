@@ -20,8 +20,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use trimphoto::color::{ImageColorSpace, embed_color_profile};
 use trimphoto::editing::{
     EditResult, PinchZoomTracker, clamped_crop_insets, crop_image, encode_image,
-    estimate_encoded_size, flip_image, humanize_bytes, jpeg_quality_from_bytes,
-    load_image_from_bytes, resize_image_managed, rgba_to_cairo_argb32, rotate_image,
+    encode_image_streaming, estimate_encoded_size, flip_image, humanize_bytes,
+    jpeg_quality_from_bytes, load_image_from_bytes, resize_image_managed,
+    rgba_to_cairo_argb32_managed, rotate_image,
 };
 
 fn main() -> gtk::glib::ExitCode {
@@ -1108,6 +1109,14 @@ fn perform_pipeline(
         (None, Vec::new(), plan.source_format)
     };
 
+    // The preview build is the long tail on large sources (display-referred
+    // transform + pixel conversion): name it on the bar and check the cancel
+    // flag between its substeps, so a superseded worker winds down within one
+    // substep instead of one monolithic block (SPEC §8).
+    *stage.lock().unwrap() = stage_label("Preparing preview");
+    if stopped() {
+        return Err("cancelled".to_string());
+    }
     // Display-referred preview (SPEC §8): the cairo surface shows sRGB, so a
     // profiled source's preview pixels are converted from the file's color
     // space before upload. sRGB sources keep the byte-identical path — the
@@ -1115,16 +1124,21 @@ fn perform_pipeline(
     let preview = if color_space.is_srgb() {
         preview
     } else {
-        Some(
-            color_space
-                .display_referred(preview.as_ref().unwrap_or(&image))
-                .expect("profiled color space always has a display transform"),
-        )
+        let converted = color_space
+            .display_referred(preview.as_ref().unwrap_or(&image))
+            .expect("profiled color space always has a display transform");
+        if stopped() {
+            return Err("cancelled".to_string());
+        }
+        Some(converted)
     };
 
     // The preview pixmap is converted here, on the worker (SPEC §8): the UI
     // thread later swaps the bytes in without per-pixel work of its own.
-    let preview_data = preview_surface_data(preview.as_ref().unwrap_or(&image));
+    let preview_data = preview_surface_data(preview.as_ref().unwrap_or(&image), &stopped);
+    if preview_data.is_none() && stopped() {
+        return Err("cancelled".to_string());
+    }
     let dimensions = image.dimensions();
     Ok(PipelineResult {
         generation: plan.generation,
@@ -1190,14 +1204,20 @@ const PRIO_PROCESS: i32 = 0;
 /// (load or pipeline), never in a frame callback on the UI thread.  The
 /// surface itself is created on the UI thread from these bytes — an O(1)
 /// wrapper, since `cairo::ImageSurface` is not `Send`.
-fn preview_surface_data(image: &DynamicImage) -> Option<(Vec<u8>, u32, u32)> {
+fn preview_surface_data(
+    image: &DynamicImage,
+    stopped: &dyn Fn() -> bool,
+) -> Option<(Vec<u8>, u32, u32)> {
+    if stopped() {
+        return None;
+    }
     let rgba = image.to_rgba8();
     let (width, height) = rgba.dimensions();
-    Some((
-        rgba_to_cairo_argb32(rgba.into_raw().as_slice()),
-        width,
-        height,
-    ))
+    let argb = rgba_to_cairo_argb32_managed(rgba.into_raw().as_slice(), stopped)?;
+    if stopped() {
+        return None;
+    }
+    Some((argb, width, height))
 }
 
 /// Timestamped pipeline-scheduling log for the e2e oracles (the coalescing
@@ -1401,8 +1421,16 @@ impl Controller {
             }
             me.busy.pulse();
             // Follow the worker's stage: the bar names the operation running
-            // *right now* (SPEC §8).
-            let cur = me.runner.stage.lock().unwrap().clone();
+            // *right now* (SPEC §8).  A superseded run names the handoff
+            // instead — its stage is about to be discarded and the newest run
+            // has not been dispatched yet, so pulsating its stage would
+            // misdescribe what is running.
+            let superseded = me.runner.cancel.lock().unwrap().load(Ordering::Relaxed);
+            let cur = if superseded {
+                stage_label("Restarting")
+            } else {
+                me.runner.stage.lock().unwrap().clone()
+            };
             if cur != shown {
                 shown = cur;
                 me.busy.bar.set_label(&shown);
@@ -1413,7 +1441,7 @@ impl Controller {
             // are stale: accept nothing, keep the bar pulsing until the newest
             // run takes over, and leave Apply / Save as disabled until a run
             // succeeds with the current controls.
-            if me.runner.cancel.lock().unwrap().load(Ordering::Relaxed) {
+            if superseded {
                 return gtk::glib::ControlFlow::Continue;
             }
             let res = me.runner.result.lock().unwrap().clone();
@@ -1433,7 +1461,10 @@ impl Controller {
                 let (data, w, h) = match res.preview_data.clone() {
                     Some((data, w, h)) => (data, w, h),
                     None => {
-                        match preview_surface_data(res.preview.as_ref().unwrap_or(&res.pixels)) {
+                        match preview_surface_data(
+                            res.preview.as_ref().unwrap_or(&res.pixels),
+                            &|| false,
+                        ) {
                             Some((data, w, h)) => (data, w, h),
                             None => return gtk::glib::ControlFlow::Break,
                         }
@@ -1746,8 +1777,23 @@ impl Controller {
 
         let progress = std::sync::Arc::new(std::sync::Mutex::new(0.0f64));
         let slot = std::sync::Arc::new(std::sync::Mutex::new(None::<Result<(), String>>));
+        let encoded_bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The encode portion of the bar advances against the pipeline's own
+        // estimated encoded size (SPEC §7/§8); the write portion completes it.
+        let estimate = result.estimated_size.map_or(0.0, |v| v as f64);
+        let est_u64 = estimate as u64;
+        // Encode-stage time ramp: a max-effort PNG encode of a large image
+        // offers no incremental byte signal, so the bar also advances on
+        // elapsed time scaled to the pixel count (~0.24 MP/s measured),
+        // keeping it moving for any encoder (SPEC §8).
+        let est_encode_secs =
+            ((result.pixels.width() * result.pixels.height()) as f64 / 240_000.0).max(0.5);
+        let encode_start = std::time::Instant::now();
         let p2 = progress.clone();
         let s2 = slot.clone();
+        let e2 = encoded_bytes.clone();
+        let w2 = writing.clone();
         let dest_for_write = dest.clone();
         std::thread::spawn(move || {
             // Encode, profile-embed and write all happen here (SPEC §8): the
@@ -1755,11 +1801,17 @@ impl Controller {
             // responsive through it.
             let r = (|| -> Result<(), String> {
                 let bytes = if eff == result.format && !result.encoded.is_empty() {
+                    // Reusing the preview's bytes: the encode stage is done.
+                    e2.store(est_u64, Ordering::Relaxed);
                     result.encoded.clone()
                 } else {
-                    encode_image(&result.pixels, eff, quality).map_err(|e| e.to_string())?
+                    let mut out = Vec::new();
+                    encode_image_streaming(&result.pixels, eff, quality, &mut out, &e2)
+                        .map_err(|e| e.to_string())?;
+                    out
                 };
                 let bytes = embed_color_profile(&bytes, eff, &result.color_space);
+                w2.store(true, std::sync::atomic::Ordering::Relaxed);
                 save_file_contents_with_progress(&dest_for_write, &bytes, &p2)
                     .map_err(|e| e.to_string())
             })();
@@ -1779,7 +1831,24 @@ impl Controller {
             *self.source_jpeg_quality.borrow()
         };
         gtk::glib::timeout_add_local(std::time::Duration::from_millis(30), move || {
-            let fraction = *progress.lock().unwrap();
+            let write_fraction = *progress.lock().unwrap();
+            let fraction = if writing.load(std::sync::atomic::Ordering::Relaxed) {
+                0.9 + 0.1 * write_fraction
+            } else {
+                // Encode stage: flushed bytes against the estimate, or — when
+                // the encoder buffers its output — the elapsed-time ramp, so
+                // the bar moves either way (SPEC §8).  Capped at 0.9; the
+                // write portion completes the bar.
+                let bytes_frac = if estimate > 0.0 {
+                    (encoded_bytes.load(std::sync::atomic::Ordering::Relaxed) as f64 / estimate)
+                        .min(0.9)
+                } else {
+                    0.0
+                };
+                let time_frac =
+                    (encode_start.elapsed().as_secs_f64() / est_encode_secs * 0.9).min(0.9);
+                bytes_frac.max(time_frac)
+            };
             me.busy.bar.set_fraction(fraction.clamp(0.0, 1.0));
 
             let done = slot.lock().unwrap().take();
@@ -2419,7 +2488,7 @@ fn start_async_load(
         // prepared pixmap in, so revealing the image never blocks the UI.
         let result = load_from_uri(&uri).map(|source| {
             let displayed = source.color_space.display_referred(&source.image);
-            let data = preview_surface_data(displayed.as_ref().unwrap_or(&source.image));
+            let data = preview_surface_data(displayed.as_ref().unwrap_or(&source.image), &|| false);
             (source, data)
         });
         *worker_shared.lock().unwrap() = Some(result);
@@ -2538,7 +2607,7 @@ fn populate_after_load(
             // converts here.
             let displayed = source.color_space.display_referred(&source.image);
             if let Some((data, w, h)) =
-                preview_surface_data(displayed.as_ref().unwrap_or(&source.image))
+                preview_surface_data(displayed.as_ref().unwrap_or(&source.image), &|| false)
             {
                 context.preview.set_preview(data, w, h, true);
             }
