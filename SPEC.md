@@ -338,7 +338,18 @@ pipeline**, recomputed whenever anything that affects it changes:
   one pipeline per event. A cancelled run's result may still land late (the
   worker can finish before it observes the flag); it is discarded like any
   other cancelled result — it updates nothing, does not flicker the bar off,
-  and never enables Apply / Save as (§4).
+  and never enables Apply / Save as (§4).  Checks are not only between
+  stages: the profiled resize polls the flag inside its own per-pixel loops
+  (source unpack, premultiply, output conversion, repack); only monolithic
+  library calls — the Lanczos3 resample, DEFLATE, the lcms2 transforms — run
+  to completion, and they bound cancellation latency.
+- **One worker at a time:** the gate that starts a pipeline checks both
+  promises before spawning: at least 200 ms since the last control change,
+  and no worker winding down (cancellation takes effect at the next stage
+  boundary — a stage in progress runs to completion).  A burst of control
+  changes therefore never stacks workers: while the controls are being
+  manipulated no new pipeline starts, and the one in flight winds down at a
+  reduced scheduling priority so the UI thread keeps its CPU.
 - **While a pipeline runs:** Apply / Save as are disabled and **all image
   interactions (zoom, pan, wheel) are disabled**; a **pulsating progress bar
   overlays near the bottom of the main view, centred on it** (not on the

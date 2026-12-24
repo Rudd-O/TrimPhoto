@@ -184,7 +184,7 @@ fn jpeg_fixture_runs_the_whole_pipeline() {
     // §3: managed resize honours the file's color space.
     let (decoded, fmt) = load_image_from_bytes(&jpeg).expect("decode");
     assert_eq!(fmt, ImageFormat::Jpeg);
-    let resized = resize_image_managed(&decoded, 32, 32, &cs).expect("resize");
+    let resized = resize_image_managed(&decoded, 32, 32, &cs, &|| false).expect("resize");
     assert_eq!(resized.dimensions(), (32, 32));
     // Flat patches stay flat through the 2:1 reduction (JPEG q95 noise aside).
     let grey = resized.get_pixel(20, 16);
@@ -255,7 +255,7 @@ fn png_fixture_is_lossless_in_file_space_end_to_end() {
     // 4:1 every output pixel straddles patch boundaries — at 2:1 the grey
     // patch's sample window lies entirely inside it, and a constant input
     // through a normalised filter is exact.
-    let resized = resize_image_managed(&decoded, 32, 32, &cs).expect("resize");
+    let resized = resize_image_managed(&decoded, 32, 32, &cs, &|| false).expect("resize");
     assert_eq!(resized.dimensions(), (32, 32));
     let grey = resized.get_pixel(20, 16);
     assert!(
@@ -278,7 +278,8 @@ fn png_fixture_is_lossless_in_file_space_end_to_end() {
     assert_eq!(cs16.source(), Source::Icc);
     let (decoded16, _) = load_image_from_bytes(&png16).expect("decode 16-bit");
     assert_eq!(decoded16.color(), ColorType::Rgba16, "16-bit PNG decoded");
-    let resized16 = resize_image_managed(&decoded16, 32, 32, &cs16).expect("resize 16-bit");
+    let resized16 =
+        resize_image_managed(&decoded16, 32, 32, &cs16, &|| false).expect("resize 16-bit");
     assert_eq!(
         resized16.color(),
         ColorType::Rgba16,
@@ -315,7 +316,7 @@ fn adobe_rgb_resize_lands_on_the_gamma_2_2_midtone() {
     let cs = ImageColorSpace::detect(&jpeg, ImageFormat::Jpeg);
     assert_eq!(cs.source(), Source::ExifAdobeRgb);
 
-    let managed = resize_image_managed(&img, 16, 16, &cs).expect("managed resize");
+    let managed = resize_image_managed(&img, 16, 16, &cs, &|| false).expect("managed resize");
     let m = managed.to_rgba8();
     let mp = m.get_pixel(8, 8).0;
     assert!(
@@ -326,7 +327,8 @@ fn adobe_rgb_resize_lands_on_the_gamma_2_2_midtone() {
     // Contrast: the sRGB fast path on the same pixels gives the sRGB midtone,
     // so the two paths are observably different — not a pass-through of each
     // other.
-    let fast = resize_image_managed(&img, 16, 16, &ImageColorSpace::srgb()).expect("fast resize");
+    let fast = resize_image_managed(&img, 16, 16, &ImageColorSpace::srgb(), &|| false)
+        .expect("fast resize");
     let f = fast.to_rgba8();
     let fp = f.get_pixel(8, 8).0;
     assert!(fp[0] >= 188, "sRGB fast-path midtone: {fp:?}");
@@ -361,7 +363,7 @@ fn exif_adobe_rgb_fixture_is_not_assumed_srgb() {
     // The pipeline runs on it: decode, managed resize (gamma 2.2 TRC), and
     // the grey patch survives the round trip.
     let (decoded, _) = load_image_from_bytes(&jpeg).expect("decode");
-    let resized = resize_image_managed(&decoded, 32, 32, &cs).expect("resize");
+    let resized = resize_image_managed(&decoded, 32, 32, &cs, &|| false).expect("resize");
     let grey = resized.get_pixel(20, 16);
     assert!(
         grey[0].abs_diff(128) <= 3 && grey[1].abs_diff(128) <= 3 && grey[2].abs_diff(128) <= 3,

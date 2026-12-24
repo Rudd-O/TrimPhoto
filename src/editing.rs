@@ -508,16 +508,23 @@ pub fn resize_image(image: &DynamicImage, width: u32, height: u32) -> EditResult
 /// profile to 16-bit linear light *in the file's primaries*, filtered
 /// premultiplied in f32, and re-encoded through the profile — so a Display P3
 /// or Adobe RGB source resamples exactly as correctly as an sRGB one.
+///
+/// `stopped` is polled inside the profiled path's own per-pixel loops
+/// (source unpack, premultiply, output conversion, repack — SPEC §8):
+/// cancellation lands there, not only between stages.  The lcms2
+/// decode/encode calls and the Lanczos3 resample itself are monolithic
+/// library calls and run to completion — they bound cancellation latency.
 pub fn resize_image_managed(
     image: &DynamicImage,
     width: u32,
     height: u32,
     color_space: &ImageColorSpace,
+    stopped: &dyn Fn() -> bool,
 ) -> EditResult<DynamicImage> {
     if color_space.is_srgb() {
         return resize_image(image, width, height);
     }
-    resize_image_profiled(image, width, height, color_space)
+    resize_image_profiled(image, width, height, color_space, stopped)
 }
 
 /// The profiled-source path behind [`resize_image_managed`]: same filter,
@@ -529,6 +536,7 @@ fn resize_image_profiled(
     width: u32,
     height: u32,
     cs: &ImageColorSpace,
+    stopped: &dyn Fn() -> bool,
 ) -> EditResult<DynamicImage> {
     if width == 0 || height == 0 {
         return Err("Image dimensions must be greater than zero".into());
@@ -554,12 +562,18 @@ fn resize_image_profiled(
     let mut rgb16: Vec<u16> = Vec::new();
     let mut alphas: Vec<u16> = Vec::with_capacity((w * h) as usize);
     if deep {
-        for p in image.to_rgba16().pixels() {
+        for (i, p) in image.to_rgba16().pixels().enumerate() {
+            if i & 0xFFFF == 0 && stopped() {
+                return Err("cancelled".into());
+            }
             rgb16.extend_from_slice(&[p[0], p[1], p[2]]);
             alphas.push(p[3]);
         }
     } else {
-        for p in image.to_rgba8().pixels() {
+        for (i, p) in image.to_rgba8().pixels().enumerate() {
+            if i & 0xFFFF == 0 && stopped() {
+                return Err("cancelled".into());
+            }
             rgb8.extend_from_slice(&[p[0], p[1], p[2]]);
             alphas.push(u16::from(p[3]));
         }
@@ -577,6 +591,9 @@ fn resize_image_profiled(
     // included), exactly like the sRGB path.
     let mut premul = Vec::with_capacity(alphas.len() * 4);
     for (i, a) in alphas.iter().enumerate() {
+        if i & 0xFFFF == 0 && stopped() {
+            return Err("cancelled".into());
+        }
         let af = f32::from(*a) / 65535.0;
         for ch in 0..3 {
             premul.push(f32::from(linear[i * 3 + ch]) / 65535.0 * af);
@@ -592,6 +609,9 @@ fn resize_image_profiled(
     let mut out_linear = vec![0u16; out_pixels * 3];
     let mut out_alphas = vec![0u16; out_pixels];
     for (i, p) in resized.pixels().enumerate() {
+        if i & 0xFFFF == 0 && stopped() {
+            return Err("cancelled".into());
+        }
         let a = p[3].clamp(0.0, 1.0);
         if a > 0.0 {
             for ch in 0..3 {
@@ -615,6 +635,9 @@ fn resize_image_profiled(
     let out = if deep {
         let mut raw = vec![0u16; out_pixels * channels];
         for i in 0..out_pixels {
+            if i & 0xFFFF == 0 && stopped() {
+                return Err("cancelled".into());
+            }
             for ch in 0..3 {
                 raw[i * channels + ch] = out_rgb16[i * 3 + ch];
             }
@@ -633,6 +656,9 @@ fn resize_image_profiled(
     } else {
         let mut raw = vec![0u8; out_pixels * channels];
         for i in 0..out_pixels {
+            if i & 0xFFFF == 0 && stopped() {
+                return Err("cancelled".into());
+            }
             for ch in 0..3 {
                 raw[i * channels + ch] = out_rgb8[i * 3 + ch];
             }

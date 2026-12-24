@@ -932,6 +932,10 @@ struct PipelineRunner {
     cancel: std::sync::Arc<std::sync::Mutex<std::sync::Arc<AtomicBool>>>,
     /// Bumped per run so stale results/polls are discarded.
     generation: std::sync::Arc<AtomicU64>,
+    /// True while a worker is still winding down after a cancel (its stage in
+    /// progress runs to completion).  The schedule gate refuses to start a
+    /// new run while this is set: one worker at a time (SPEC §8).
+    worker_busy: std::sync::Arc<AtomicBool>,
     /// The operation the worker is running *right now* (SPEC §8): the 30 ms
     /// poll reads it and puts it on the busy bar, so the label follows the
     /// pipeline stage by stage.
@@ -948,6 +952,7 @@ impl PipelineRunner {
             ))),
             stage: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
             generation: std::sync::Arc::new(AtomicU64::new(0)),
+            worker_busy: std::sync::Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -1006,7 +1011,7 @@ fn perform_pipeline(
     }
     if plan.resize {
         *stage.lock().unwrap() = stage_label("Resize");
-        image = resize_image_managed(&image, plan.width, plan.height, &color_space)
+        image = resize_image_managed(&image, plan.width, plan.height, &color_space, &stopped)
             .map_err(|e| e.to_string())?;
     }
     if stopped() {
@@ -1039,6 +1044,9 @@ fn perform_pipeline(
         0
     };
     let estimated_size = estimate_encoded_size(&image, out_format, out_quality);
+    if stopped() {
+        return Err("cancelled".to_string());
+    }
     // When Convert is checked we re-encode and decode back so the preview shows
     // real artifacts; otherwise the preview reuses the post-op pixels by
     // reference (no second full-image copy).
@@ -1121,6 +1129,12 @@ impl BusyState {
     }
 }
 
+unsafe extern "C" {
+    fn setpriority(which: i32, who: i32, prio: i32) -> i32;
+}
+
+const PRIO_PROCESS: i32 = 0;
+
 /// Timestamped pipeline-scheduling log for the e2e oracles (the coalescing
 /// window's lower bound is measured from these lines, not from sleeps),
 /// gated behind TRIMPHOTO_TIMING so ordinary runs stay silent.
@@ -1151,6 +1165,9 @@ struct Controller {
     source_cache: Rc<RefCell<Option<std::sync::Arc<LoadedSource>>>>,
     /// Debounce generation for the 200 ms coalescing window.
     schedule_gen: Rc<RefCell<u64>>,
+    /// When the last control change landed: the gate starts a pipeline only
+    /// once at least 200 ms have passed since this instant (SPEC §8).
+    last_change: Rc<RefCell<std::time::Instant>>,
     /// True from a control change until the resulting pipeline has landed, so
     /// Apply/Save as can never commit a stale in-RAM result.
     pending_job: Rc<RefCell<bool>>,
@@ -1206,22 +1223,34 @@ impl Controller {
     fn schedule(&self) {
         timing_log("schedule");
         *self.pending_job.borrow_mut() = true;
+        *self.last_change.borrow_mut() = std::time::Instant::now();
         self.runner
             .cancel
             .lock()
             .unwrap()
             .store(true, Ordering::Relaxed);
-        // Bump the debounce generation; only the newest timer may start a
+        // Bump the debounce generation; only the newest gate may start a
         // pipeline, so a burst of control changes coalesces into one restart.
         let g = {
             let mut g = self.schedule_gen.borrow_mut();
             *g += 1;
             *g
         };
+        // The gate checks both promises every 30 ms: at least 200 ms since the
+        // last control change, and no worker winding down (cancellation takes
+        // effect at a stage boundary, so a stage in progress runs to
+        // completion — SPEC §8).  Until both hold the pipeline simply does not
+        // start; a burst of clicks never stacks workers on a dying one.
         let me = self.clone();
-        gtk::glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
+        gtk::glib::timeout_add_local(std::time::Duration::from_millis(30), move || {
             if *me.schedule_gen.borrow() != g {
                 return gtk::glib::ControlFlow::Break;
+            }
+            if me.last_change.borrow().elapsed() < std::time::Duration::from_millis(200) {
+                return gtk::glib::ControlFlow::Continue;
+            }
+            if me.runner.worker_busy.load(Ordering::Relaxed) {
+                return gtk::glib::ControlFlow::Continue;
             }
             me.start_pipeline();
             gtk::glib::ControlFlow::Break
@@ -1266,7 +1295,21 @@ impl Controller {
         };
         *self.runner.stage.lock().unwrap() = seed.clone();
         let stage_w = self.runner.stage.clone();
+        self.runner.worker_busy.store(true, Ordering::Relaxed);
+        let busy = self.runner.worker_busy.clone();
         std::thread::spawn(move || {
+            // A drop guard resets the flag even if the pipeline panics, so a
+            // dead worker can never wedge the schedule gate forever.
+            struct Reset(std::sync::Arc<AtomicBool>);
+            impl Drop for Reset {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Relaxed);
+                }
+            }
+            let _reset = Reset(busy);
+            // Reduced scheduling priority (who = 0: this thread): an in-flight
+            // stage must never starve the UI thread (SPEC §8).
+            let _ = unsafe { setpriority(PRIO_PROCESS, 0, 10) };
             match perform_pipeline(&plan, &cancel, cached.as_ref(), &stage_w) {
                 Ok(res) => {
                     *result_slot.lock().unwrap() = Some(std::sync::Arc::new(res));
@@ -2066,6 +2109,7 @@ fn build_ui(app: &Application, file: &File) {
         source_cache: Rc::new(RefCell::new(None)),
         schedule_gen: Rc::new(RefCell::new(0)),
         pending_job: Rc::new(RefCell::new(false)),
+        last_change: Rc::new(RefCell::new(std::time::Instant::now())),
         seeding: Rc::new(RefCell::new(false)),
         error_bar: error_bar.clone(),
         error_label: error_label.clone(),

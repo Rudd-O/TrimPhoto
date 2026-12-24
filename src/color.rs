@@ -929,7 +929,8 @@ mod tests {
         let flat = DynamicImage::ImageRgba8(ImageBuffer::from_fn(4, 4, |_, _| {
             Rgba([128, 128, 128, 255])
         }));
-        let small = crate::editing::resize_image_managed(&flat, 2, 2, &cs).expect("resize");
+        let small =
+            crate::editing::resize_image_managed(&flat, 2, 2, &cs, &|| false).expect("resize");
         for p in small.to_rgba8().pixels() {
             for ch in 0..3 {
                 assert!(p[ch].abs_diff(128) <= 1, "flat grey drifted: {p:?}");
@@ -946,7 +947,8 @@ mod tests {
         raw[8..12].copy_from_slice(&[0, 255, 0, 255]);
         raw[12..16].copy_from_slice(&[255, 0, 0, 255]);
         let checker = DynamicImage::ImageRgba8(ImageBuffer::from_raw(2, 2, raw).expect("dims"));
-        let one = crate::editing::resize_image_managed(&checker, 1, 1, &cs).expect("resize");
+        let one =
+            crate::editing::resize_image_managed(&checker, 1, 1, &cs, &|| false).expect("resize");
         let one_img = one.to_rgba8();
         let p = one_img.get_pixel(0, 0);
         assert!(
@@ -955,5 +957,46 @@ mod tests {
         );
         assert!(p[2] < 20, "blue garbage: {p:?}");
         assert_eq!(p[3], 255);
+    }
+
+    #[test]
+    fn managed_resize_polls_cancellation_inside_its_loops() {
+        // SPEC §8: cancellation is polled inside the profiled path's own
+        // per-pixel loops (source unpack, premultiply, output, repack), not
+        // only between stages — a cancel lands mid-resize.
+        let cs = ImageColorSpace::from_profile_bytes(adobe_rgb_profile(), Source::ExifAdobeRgb)
+            .expect("profiled");
+        let img = DynamicImage::ImageRgba8(ImageBuffer::from_fn(64, 64, |x, y| {
+            Rgba([x as u8, y as u8, 7, 255])
+        }));
+
+        // A predicate that always fires cancels at the first check (i == 0).
+        assert_eq!(
+            crate::editing::resize_image_managed(&img, 32, 32, &cs, &|| true)
+                .unwrap_err()
+                .to_string(),
+            "cancelled"
+        );
+        // A predicate that never fires completes the same resize.
+        let ok =
+            crate::editing::resize_image_managed(&img, 32, 32, &cs, &|| false).expect("resize");
+        assert_eq!((ok.width(), ok.height()), (32, 32));
+
+        // A predicate that fires on its second call cancels mid-loop: the
+        // loops check every 64K pixels, and 512x256 = 131072 pixels has a
+        // second check at i = 65536 — so the cancel lands inside the unpack
+        // loop, after 64K pixels of work, not at a stage boundary.
+        let big = DynamicImage::ImageRgba8(ImageBuffer::from_fn(512, 256, |x, y| {
+            Rgba([x as u8, y as u8, 7, 255])
+        }));
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let pred = || calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0;
+        assert_eq!(
+            crate::editing::resize_image_managed(&big, 32, 32, &cs, &pred)
+                .unwrap_err()
+                .to_string(),
+            "cancelled"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

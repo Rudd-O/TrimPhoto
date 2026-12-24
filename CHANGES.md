@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **No stacked preview workers:** a burst of control changes no longer starts
+  a new pipeline on top of a winding-down one — the schedule gate waits for
+  both the 200 ms quiet period and the previous worker's exit — and the
+  worker runs at reduced priority so an in-flight stage no longer starves the
+  UI thread (SPEC §8).
+- **In-loop cancellation:** the profiled resize polls the cancel flag inside
+  its own per-pixel loops (unpack, premultiply, output, repack), so a cancel
+  lands mid-resize instead of only at a stage boundary (SPEC §8).
 - **Save no longer freezes the window:** the commit's encode and color-profile
   embedding moved off the UI thread into the commit worker; the determinate
   "Saving…" bar now spans encode + write and the app stays responsive through
