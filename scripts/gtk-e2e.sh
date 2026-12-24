@@ -77,6 +77,85 @@ STATE="$(drv save-state)"
 drv labels > "$ART/labels.txt"
 drv dump   > "$ART/tree.txt"
 
+# --- selecting an operation and saving (headless code-path coverage): a
+# --- working copy of the fixture is rotated 90° through the a11y tree and
+# --- saved in place. The file on disk is the oracle — its dimensions must
+# --- swap — the toast and the screenshots are supporting evidence.
+WORK="$ART/work"
+mkdir -p "$WORK"
+cp "$IMAGE" "$WORK/photo.png"
+kill "$APP_PID" 2>/dev/null || true
+wait "$APP_PID" 2>/dev/null || true
+env XDG_RUNTIME_DIR="$ART/rt" DISPLAY="$DISP" "$BIN" "$WORK/photo.png" \
+    > "$ART/app-ops.log" 2>&1 &
+APP_PID=$!
+drv wait-app || fail "the editor window never appeared for the ops run (see $ART/app-ops.log)"
+[ "$(drv save-state)" = "insensitive" ] \
+    || fail "Save should start insensitive with no operation selected"
+
+# Selecting an operation (Rotate 90°) arms the pipeline; Save gates on once
+# the run lands (150 ms coalescing + worker + poll — hence a wait, not a sleep).
+drv click-button "90°" || fail "could not click the 90° rotate button"
+drv wait-save-state sensitive 30 || fail "Save never enabled after selecting a rotation"
+import -window root "$ART/20-rotate-selected.png" 2>/dev/null || true
+
+dims_before="$(identify -format '%wx%h' "$WORK/photo.png")"
+w="${dims_before%x*}"; h="${dims_before#*x}"
+dims_want="${h}x${w}"   # a 90° rotation swaps width and height
+drv click-button "Save" || fail "could not click Save"
+# In-place save of the opened file never prompts (SPEC §4); wait for the bytes
+# to actually land on disk.
+saved=0
+for _ in $(seq 1 60); do
+    dims_after="$(identify -format '%wx%h' "$WORK/photo.png" 2>/dev/null || true)"
+    [ "$dims_after" != "$dims_before" ] && { saved=1; break; }
+    sleep 0.5
+done
+[ "$saved" = 1 ] || fail "the rotated image never landed on disk (stuck at $dims_before)"
+[ "$dims_after" = "$dims_want" ] \
+    || fail "unexpected saved dimensions: $dims_after (expected $dims_want)"
+drv toast-ready "Saved" 10 \
+    || echo "note: the Saved toast was not visible on the a11y bus (file oracle passed)"
+import -window root "$ART/21-saved.png" 2>/dev/null || true
+
+# --- error case: writing over a read-only file must fail loudly, not silently
+# --- (SPEC §4/§9 — the app stays up, the file stays untouched, an error
+# --- surfaces). Root bypasses file permissions, so the phase skips there.
+if [ "$(id -u)" != 0 ]; then
+    kill "$APP_PID" 2>/dev/null || true
+    wait "$APP_PID" 2>/dev/null || true
+    RO="$ART/ro"
+    mkdir -p "$RO"
+    cp "$IMAGE" "$RO/locked.png"
+    chmod 0555 "$RO"          # directory: no new file can be created either
+    chmod 0444 "$RO/locked.png"
+    env XDG_RUNTIME_DIR="$ART/rt" DISPLAY="$DISP" "$BIN" "$RO/locked.png" \
+        > "$ART/app-ro.log" 2>&1 &
+    APP_PID=$!
+    drv wait-app || fail "the editor window never appeared for the read-only run (see $ART/app-ro.log)"
+    drv click-button "90°" || fail "could not select a rotation in the read-only run"
+    drv wait-save-state sensitive 30 || fail "Save never enabled in the read-only run"
+    import -window root "$ART/22-readonly-before-save.png" 2>/dev/null || true
+    dims_ro_before="$(identify -format '%wx%h' "$RO/locked.png")"
+    drv click-button "Save" || fail "could not click Save in the read-only run"
+    # Give the failed write and the error UI time to settle, then check all
+    # three promises: app alive, file untouched, error surfaced.
+    sleep 4
+    kill -0 "$APP_PID" 2>/dev/null \
+        || fail "the app died on a failed save (SPEC §9: it must stay up)"
+    dims_ro_after="$(identify -format '%wx%h' "$RO/locked.png")"
+    [ "$dims_ro_after" = "$dims_ro_before" ] \
+        || fail "the read-only file changed anyway: $dims_ro_before -> $dims_ro_after"
+    drv toast-ready "Could not save" 10 \
+        || fail "no 'Could not save' error surfaced after the failed write"
+    import -window root "$ART/23-readonly-error.png" 2>/dev/null || true
+    kill "$APP_PID" 2>/dev/null || true
+    wait "$APP_PID" 2>/dev/null || true
+    chmod 0755 "$RO"; chmod 0644 "$RO/locked.png"
+else
+    echo "note: skipping the read-only save phase (root bypasses file permissions)"
+fi
+
 # --- launched with no file: the chooser appears and a good pick opens the
 # --- editor (SPEC §2).  Opt-in (TRIMPHOTO_E2E_CHOOSER=1): on some stacks the
 # --- portal's chooser window never joins the run's accessibility bus, so the
@@ -138,5 +217,5 @@ done
 [ "$exited" = 1 ] || fail "the app did not exit after the pop-up was dismissed"
 fi
 
-echo "OK: frame up, Save starts insensitive; evidence in $ART"
+echo "OK: frame up, Save gating, rotate+save round-trip, read-only error path; evidence in $ART"
 kill "$APP_PID" 2>/dev/null || true

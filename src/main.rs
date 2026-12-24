@@ -2303,6 +2303,17 @@ fn populate_after_load(
     };
     *controller.source_jpeg_quality.borrow_mut() = jpeg_default;
     context.jpeg_scale.set_value(f64::from(jpeg_default));
+    // Seed the Convert combo to the source's own format: Convert's "off"
+    // state is the source's format/quality (SPEC §3 common rules), so a
+    // freshly loaded image has no active Convert, the Save buttons stay
+    // insensitive (§4), and the "Saves as" tile stays hidden (§3).
+    context
+        .format_row
+        .set_selected(if source.format == ImageFormat::Jpeg {
+            0
+        } else {
+            1
+        });
     *controller.seeding.borrow_mut() = false;
     controller.update_crop_view();
 

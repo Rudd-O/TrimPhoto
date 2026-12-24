@@ -5,7 +5,8 @@ One command per process invocation (the shell harness calls `drv <cmd>`), so a
 hang in one step cannot poison the next. Widgets are found by role + accessible
 name; enabled/disabled is the SENSITIVE state, which is theme-independent.
 
-Commands: wait-app | save-state | labels | dump | chooser-ready | chooser-filter |
+Commands: wait-app | save-state | wait-save-state | click-button | labels |
+          dump | toast-ready | chooser-ready | chooser-filter |
           chooser-set-path | chooser-confirm | chooser-gone | popup-ready |
           popup-close
 """
@@ -194,6 +195,35 @@ def main():
         else:
             print("sensitive" if sensitive(b) else "insensitive")
         return
+    if cmd == "wait-save-state":
+        # Poll until the Save button reaches the wanted sensitivity (the
+        # preview pipeline + 150 ms coalescing window sit between a control
+        # change and the gating update, so a fixed sleep is a race).
+        want = sys.argv[2]
+        timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 30.0
+        state = "missing"
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            f = frame()
+            b = by_role_name(f, "button", "Save") if f else None
+            state = "missing" if b is None else ("sensitive" if sensitive(b) else "insensitive")
+            if state == want:
+                sys.exit(0)
+            time.sleep(0.25)
+        die(f"Save never became {want!r} (last state: {state})")
+    if cmd == "toast-ready":
+        # Wait for any label (toasts render as labels in the a11y tree) whose
+        # text contains the needle, anywhere on the bus.
+        needle = sys.argv[2].lower()
+        timeout = float(sys.argv[3]) if len(sys.argv) > 3 else 15.0
+        d = desktop()
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            for i in range(d.get_child_count()):
+                if find_label_containing(d.get_child_at_index(i), needle):
+                    sys.exit(0)
+            time.sleep(0.25)
+        die(f"no toast/label containing {needle!r} appeared")
     if cmd == "click-button":
         name = sys.argv[2]
         f = frame()

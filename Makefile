@@ -14,7 +14,7 @@ bindir := $(DESTDIR)$(PREFIX)/bin
 datadir := $(DESTDIR)$(PREFIX)/share
 libdir := $(DESTDIR)$(PREFIX)/lib
 
-.PHONY: all clean build test clippy qa install uninstall screenshot dist rpm srpm
+.PHONY: all clean build test clippy qa test-gui install uninstall screenshot dist rpm srpm
 
 all: $(XA)
 
@@ -35,6 +35,18 @@ clippy: $(XA)
 	$(CARGO_RUST) clippy --release
 
 qa: build test clippy
+
+# Headless GUI e2e lane: drives the real binary under a throwaway nested X
+# server with a private D-Bus session and a hand-started AT-SPI stack
+# (scripts/gtk-e2e.sh), covering operation selection, saving and the
+# read-only-save error path through the accessibility tree. Plain `test`
+# stays display-free; this lane opts in and first verifies its system
+# dependencies (scripts/check-gui-e2e-deps.sh prints the dnf line for any
+# missing package). See doc/Development.md for the lore.
+test-gui:
+	scripts/check-gui-e2e-deps.sh
+	$(CARGO_RUST) build
+	scripts/gtk-e2e.sh
 
 dist: clean
 	excludefrom= ; test -f .gitignore && excludefrom=--exclude-from=.gitignore ; DIR=$(PROGNAME)-`awk '/^Version:/ {print $$2}' $(PROGNAME).spec` && FILENAME=$$DIR.tar.gz && tar cvzf "$$FILENAME" --exclude="$$FILENAME" --exclude=.git --exclude=target --exclude=.gitignore $$excludefrom --transform="s|^|$$DIR/|S" --show-transformed *

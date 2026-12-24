@@ -66,6 +66,12 @@ of UI behaviour.
   under Xvfb/Xephyr with a private D-Bus + AT-SPI stack and drives it through
   the accessibility tree (patterned after the nextcloud-album-sync harness).
   Screenshots are human evidence, not oracles.
+- **The GUI e2e lane is `make test-gui`**: it first runs
+  `scripts/check-gui-e2e-deps.sh` — which verifies the system packages the
+  harness needs (Xvfb/Xephyr, at-spi2-core, python3-gobject, xdotool,
+  ImageMagick, dbus) and prints the `dnf install` line for anything missing —
+  then runs `scripts/gtk-e2e.sh`. Plain `cargo test` stays display-free; the
+  display-driven suite opts in through this lane.
 
 ## README
 

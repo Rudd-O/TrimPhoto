@@ -6,7 +6,9 @@
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::imageops::FilterType;
-use image::{ColorType, DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage};
+use image::{
+    ColorType, DynamicImage, GenericImageView, ImageBuffer, ImageFormat, Rgb, RgbImage, Rgba,
+};
 use std::fs::File;
 use std::io::{BufWriter, Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -309,16 +311,136 @@ pub fn crop_image(
     Ok(image.crop_imm(left, top, w - left - right, h - top - bottom))
 }
 
+/// sRGB component (0.0–1.0, gamma-encoded) → linear light (IEC 61966-2-1).
+///
+/// Resampling must mix *light*, not gamma-encoded codes: averaging sRGB
+/// values directly darkens midtones and shifts hues (SPEC §3 Resize).
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Linear light (0.0–1.0, clamped) → sRGB component (gamma-encoded).
+fn linear_to_srgb(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// Decode an RGBA buffer into premultiplied linear-light floats (SPEC §3
+/// Resize): each RGB channel is sRGB-decoded and scaled by alpha, so the
+/// resampler mixes light and transparent pixels contribute no colour.
+/// (`Enlargeable` — which `Rgba<T>: Pixel` needs — is not publicly
+/// re-exported by the `image` crate, so this is a macro over both depths
+/// rather than a generic function.)
+macro_rules! premultiply_linear {
+    ($rgba:expr, $scale:expr, $out:expr) => {
+        for p in $rgba.pixels() {
+            let a = f32::from(p[3]) / $scale;
+            for ch in 0..3 {
+                $out.push(srgb_to_linear(f32::from(p[ch]) / $scale) * a);
+            }
+            $out.push(a);
+        }
+    };
+}
+
 /// Resize to exactly the requested pixel dimensions.
 ///
 /// The caller is responsible for preserving the aspect ratio when both fields
 /// are linked; this function deliberately honours both values exactly.
+///
+/// **Colour accuracy (SPEC §3 Resize):** the resampling filter mixes pixels in
+/// *linear light* with *premultiplied alpha* — exactly what the `image` crate's
+/// own `resize` documents it expects ("assumes alpha pre-multiplication …
+/// typically assumes that the input is scene-linear light"). So for the 8/16-bit
+/// RGB(A) sources this app loads (what PNG and JPEG decode to) the pixels are
+/// decoded sRGB → linear, premultiplied by alpha, resampled with Lanczos3, then
+/// unpremultiplied and re-encoded linear → sRGB at the source's bit depth.
+/// That is what keeps 2:1 reductions of high-contrast edges from darkening and
+/// stops transparent pixels' garbage RGB from bleeding into opaque ones.
+/// Luma-only and float sources keep the plain `resize_exact` path (behaviour
+/// unchanged for them); a 1:1 resize is the identity, byte for byte.
 pub fn resize_image(image: &DynamicImage, width: u32, height: u32) -> EditResult<DynamicImage> {
     if width == 0 || height == 0 {
         return Err("Image dimensions must be greater than zero".into());
     }
+    if image.width() == width && image.height() == height {
+        // 1:1 is the identity — never round-trip pixels through the filter.
+        return Ok(image.clone());
+    }
 
-    Ok(image.resize_exact(width, height, FilterType::Lanczos3))
+    // (channels, 16-bit?) for the types that take the linear-light path.
+    let (channels, deep) = match image.color() {
+        ColorType::Rgb8 => (3, false),
+        ColorType::Rgba8 => (4, false),
+        ColorType::Rgb16 => (3, true),
+        ColorType::Rgba16 => (4, true),
+        _ => return Ok(image.resize_exact(width, height, FilterType::Lanczos3)),
+    };
+
+    // Decode to 8/16-bit RGBA, then to premultiplied linear-light floats.
+    // Rgb sources arrive with alpha ≡ 1, so they filter as plain opaque
+    // RGBA; the alpha column is dropped again when the output is re-packed.
+    let (w, h) = image.dimensions();
+    let mut linear = Vec::with_capacity((w * h) as usize * 4);
+    if deep {
+        premultiply_linear!(image.to_rgba16(), 65535.0, linear);
+    } else {
+        premultiply_linear!(image.to_rgba8(), 255.0, linear);
+    }
+
+    // Resample in linear light (Lanczos3), alpha included.
+    let buf = ImageBuffer::<Rgba<f32>, Vec<f32>>::from_raw(w, h, linear).expect("dimensions fit");
+    let resized = image::imageops::resize(&buf, width, height, FilterType::Lanczos3);
+
+    // Unpremultiply, clamp, re-encode linear → sRGB at the source's depth.
+    let mut out_raw: Vec<u8> = Vec::with_capacity((width * height) as usize * channels);
+    let mut out_raw16: Vec<u16> = Vec::with_capacity((width * height) as usize * channels);
+    for p in resized.pixels() {
+        let a = p[3].clamp(0.0, 1.0);
+        let mut px = [0.0f32; 4];
+        if a > 0.0 {
+            for ch in 0..3 {
+                px[ch] = linear_to_srgb((p[ch] / a).clamp(0.0, 1.0));
+            }
+        }
+        // a == 0: RGB stays 0 (no garbage under full transparency).
+        px[3] = a;
+        if deep {
+            for v in px.iter().take(channels) {
+                out_raw16.push((*v * 65535.0).round().clamp(0.0, 65535.0) as u16);
+            }
+        } else {
+            for v in px.iter().take(channels) {
+                out_raw.push((*v * 255.0).round().clamp(0.0, 255.0) as u8);
+            }
+        }
+    }
+
+    let out = match (image.color(), deep) {
+        (ColorType::Rgb8, false) => {
+            DynamicImage::ImageRgb8(ImageBuffer::from_raw(width, height, out_raw).expect("dims"))
+        }
+        (ColorType::Rgba8, false) => {
+            DynamicImage::ImageRgba8(ImageBuffer::from_raw(width, height, out_raw).expect("dims"))
+        }
+        (ColorType::Rgb16, true) => {
+            DynamicImage::ImageRgb16(ImageBuffer::from_raw(width, height, out_raw16).expect("dims"))
+        }
+        (ColorType::Rgba16, true) => DynamicImage::ImageRgba16(
+            ImageBuffer::from_raw(width, height, out_raw16).expect("dims"),
+        ),
+        // Unreachable: `deep` is derived from the colour type above.
+        _ => unreachable!(),
+    };
+    Ok(out)
 }
 
 /// Rotate by a multiple of 90 degrees. Only 0/90/180/270 are meaningful;
@@ -543,6 +665,115 @@ mod tests {
         let image = sample_image();
         assert!(resize_image(&image, 0, 10).is_err());
         assert!(resize_image(&image, 10, 0).is_err());
+    }
+
+    #[test]
+    fn srgb_linear_conversion_roundtrips_every_u8_code() {
+        // The decode→encode pair must be lossless on the 8-bit grid, or flat
+        // colours would drift by ±1 on every resize.
+        for v in 0u16..=255 {
+            let c = f32::from(v) / 255.0;
+            let back = (linear_to_srgb(srgb_to_linear(c)) * 255.0).round() as u16;
+            assert_eq!(back, v, "sRGB code {v} did not round-trip");
+        }
+    }
+
+    #[test]
+    fn srgb_linear_known_values() {
+        assert_eq!(srgb_to_linear(0.0), 0.0);
+        assert!((srgb_to_linear(1.0) - 1.0).abs() < 1e-6);
+        // 128/255 sRGB ≈ 0.2158 linear light (the gamma curve is the point).
+        assert!((srgb_to_linear(128.0 / 255.0) - 0.2158).abs() < 1e-3);
+        // Linear 0.5 re-encodes to ≈ 188/255 sRGB — the mid-grey of light,
+        // versus the ≈ 128 you get by averaging sRGB codes directly.
+        assert!((linear_to_srgb(0.5) * 255.0 - 187.5).abs() < 0.6);
+    }
+
+    #[test]
+    fn resize_blends_in_linear_light_not_gamma_space() {
+        // A 1-px black/white checkerboard downscaled 16:1: every output pixel
+        // averages an exactly 50/50 mix of black and white *light*. In linear
+        // light that mix re-encodes to sRGB ≈ 188; averaging the gamma-encoded
+        // codes (the old behaviour) would give ≈ 128 — the classic darkening
+        // artefact SPEC §3 Resize forbids. Mirror-symmetric taps make the mix
+        // exact, so every pixel — edges included — lands near 188.
+        let img = RgbaImage::from_fn(256, 256, |x, y| {
+            let v = if (x + y) % 2 == 0 { 0 } else { 255 };
+            Rgba([v, v, v, 255])
+        });
+        let out = resize_image(&DynamicImage::ImageRgba8(img), 16, 16).expect("resize");
+        let rgba = out.to_rgba8();
+        for y in 0..16 {
+            for x in 0..16 {
+                let p = rgba.get_pixel(x, y).0;
+                assert!(
+                    (180..=195).contains(&p[0]),
+                    "pixel ({x},{y}) = {p:?}: not the linear-light mix (~188); \
+                     ~128 means gamma-space filtering regressed"
+                );
+                assert_eq!((p[1], p[2], p[3]), (p[0], p[0], 255), "grey, opaque: {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn resize_premultiplies_alpha_so_transparent_garbage_cannot_bleed() {
+        // Left half opaque red; right half fully transparent carrying the
+        // white garbage RGB that PNG files often store under alpha. Filtering
+        // must be premultiplied: the transparent half contributes no colour,
+        // and the boundary keeps pure red at a blended alpha.
+        let img = RgbaImage::from_fn(16, 16, |x, _y| {
+            if x < 8 {
+                Rgba([255, 0, 0, 255])
+            } else {
+                Rgba([255, 255, 255, 0])
+            }
+        });
+        let out = resize_image(&DynamicImage::ImageRgba8(img), 8, 8).expect("resize");
+        let rgba = out.to_rgba8();
+
+        // Boundary column (source x ≈ 6.5): red + transparent mix. The
+        // premultiplied filter keeps the RGB pure red (no white garbage) and
+        // the alpha blends — Lanczos concentrates its weight on the opaque
+        // side, so it lands high but strictly below opaque.
+        for y in 2..6 {
+            let p = rgba.get_pixel(3, y).0;
+            assert!(p[0] > 240 && p[1] < 20 && p[2] < 20, "boundary red: {p:?}");
+            assert!(p[3] >= 180 && p[3] < 255, "boundary alpha: {p:?}");
+        }
+        // Fully transparent column: stays exactly zero — no white garbage.
+        for y in 0..8 {
+            let p = rgba.get_pixel(7, y).0;
+            assert_eq!((p[0], p[1], p[2], p[3]), (0, 0, 0, 0), "transparent: {p:?}");
+        }
+    }
+
+    #[test]
+    fn resize_preserves_bit_depth() {
+        // 16-bit source in, 16-bit source out, values intact.
+        let img16 = ImageBuffer::<Rgba<u16>, Vec<u16>>::from_fn(8, 8, |_x, _y| {
+            Rgba([32768, 16384, 49152, 65535])
+        });
+        let out = resize_image(&DynamicImage::ImageRgba16(img16), 4, 4).expect("resize");
+        assert_eq!(out.color(), ColorType::Rgba16);
+        let p = out.to_rgba16().get_pixel(2, 2).0;
+        for (got, want) in p.iter().zip([32768u16, 16384, 49152, 65535]) {
+            assert!(got.abs_diff(want) <= 2, "{got} vs {want}");
+        }
+        let img =
+            ImageBuffer::<Rgb<u16>, Vec<u16>>::from_fn(8, 8, |_x, _y| Rgb([1000, 2000, 3000]));
+        let out = resize_image(&DynamicImage::ImageRgb16(img), 4, 4).expect("resize");
+        assert_eq!(out.color(), ColorType::Rgb16);
+        let p = out.to_rgb16().get_pixel(2, 2).0;
+        assert_eq!(p, [1000, 2000, 3000]);
+    }
+
+    #[test]
+    fn resize_to_same_dimensions_is_byte_identical() {
+        // 1:1 must never round-trip pixels through the filter (SPEC §3).
+        let image = sample_image();
+        let out = resize_image(&image, 64, 32).expect("identity resize");
+        assert_eq!(out.to_rgb8().into_raw(), image.to_rgb8().into_raw());
     }
 
     #[test]

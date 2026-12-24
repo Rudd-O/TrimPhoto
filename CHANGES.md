@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Resizing now filters in **linear light with premultiplied alpha** (sRGB
+  decoded before the filter, re-encoded after; 16-bit sources stay 16-bit;
+  1:1 is the byte-identical identity), so reductions no longer darken
+  midtones and transparent pixels' garbage RGB can no longer bleed into
+  opaque ones; unit-tested — a black/white checkerboard must re-encode to
+  ≈188, not the ≈128 gamma-space averaging gives (doc/ColorFidelity.md).
+- Opening a PNG no longer arms Convert at load: the format combo is seeded
+  with the source's own format (Convert's "off" state), so Save stays
+  insensitive and the "Saves as" tile stays hidden until the user really
+  picks another format. Found by the new headless e2e lane.
+- New headless GUI e2e lane (`make test-gui`): drives the real binary under
+  Xvfb/Xephyr with a private D-Bus + AT-SPI stack through its accessibility
+  tree — Save gating, rotate+save round-trip (the file on disk is the
+  oracle) and the read-only-save error path;
+  `scripts/check-gui-e2e-deps.sh` gates on the system packages and prints
+  the `dnf install` line for anything missing.
+- GEGL evaluated and **deferred**: the Rust bindings exist on crates.io but
+  are not packaged for Fedora, the app's fixed linear pipeline needs none of
+  GEGL's graph machinery, and its colour-accuracy win landed natively
+  instead. Evidence, cost and revisit criteria in doc/GEGL.md; SPEC §11
+  records the decision.
+- Pinch-to-zoom wiring code-verified against SPEC §6 (centroid zoom, wheel-
+  identical clamping, suspended during crop selection) and the physical
+  touchpad check documented step by step in doc/Development.md — the one
+  open to-do item, since no headless harness can synthesise touch events.
+
 - Clicking a Rotate / Flip degree button no longer crashes the app: the
   accumulated-rotation update borrowed the same RefCell on both sides of one
   assignment and panicked ("already borrowed").

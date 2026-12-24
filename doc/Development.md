@@ -81,3 +81,80 @@ capturing). The README glamour shot uses `TRIMPHOTO_SHOT_OPS=1`.
   Screenshots there are evidence; assertions are AT-SPI queries.
 - `cargo test` stays display-free; anything needing a display belongs in the
   harnesses above, not in the unit/integration suite.
+
+## The headless GUI e2e lane (`make test-gui`)
+
+`scripts/gtk-e2e.sh` drives the **real binary** with no human and no session:
+a throwaway nested X server (Xephyr when a parent display exists, Xvfb
+otherwise), a private D-Bus session, and a hand-started AT-SPI stack
+(`at-spi2-registryd` + the bus policy from `/usr/share/defaults/at-spi2`),
+then talks to the app through its accessibility tree with
+`scripts/gtk-e2e-driver.py` (one driver command per process, so a hang in one
+step cannot poison the next). What it covers:
+
+- the frame comes up and **Save starts insensitive** (no operation selected);
+- **selecting an operation** (Rotate 90° through the a11y tree) arms the
+  pipeline and **Save gates on**; clicking **Save** writes the rotated result
+  in place — the file's on-disk dimensions are the oracle (`identify`), the
+  toast and screenshots are supporting evidence;
+- the **error case**: opening a read-only file and saving must fail loudly —
+  the app stays up (SPEC §9), the file is untouched, and a dismissable
+  "Could not save …" error surfaces. Skipped automatically when running as
+  root (root bypasses file permissions);
+- opt-in (`TRIMPHOTO_E2E_CHOOSER=1`): the launch chooser flow and the
+  incompatible-format pop-up (the portal's chooser window does not always
+  join the run's private accessibility bus, hence the knob).
+
+System packages the lane needs (the TODO called them out;
+`scripts/check-gui-e2e-deps.sh` checks them and prints the `dnf` line for
+whatever is missing, and `make test-gui` runs the check first):
+
+| package | provides |
+| --- | --- |
+| `xorg-x11-server-Xvfb` | standalone nested display (or `xorg-x11-server-Xephyr` when a parent exists) |
+| `at-spi2-core` | `at-spi2-registryd`, the accessibility bus policy, the Atspi typelib |
+| `python3-gobject` | the GI bindings the AT-SPI driver imports |
+| `xdotool` | XTEST key/click synthesis for the in-process chooser |
+| `ImageMagick` | `import` for screenshot evidence, `identify` for file oracles |
+| `dbus-daemon`, `dbus-tools`, `util-linux` | the private session bus and `setsid` |
+
+Evidence lands in `$XDG_CACHE_HOME/qpe-gtk-e2e` (screenshots `00-idle`,
+`20-rotate-selected`, `21-saved`, `22-readonly-before-save`,
+`23-readonly-error`, plus `tree.txt`/`labels.txt` dumps of the a11y tree).
+
+## Pinch-to-zoom: what is verified, and the hardware check that is not
+
+The pinch maths (`PinchZoomTracker`, cumulative scale → per-event delta) is
+unit-tested, and the wiring is code-verified: `GestureZoom::begin` resets the
+tracker baseline, `scale_changed` applies each delta about
+`bounding_box_center()` (falling back to the pointer, then the view centre),
+the whole gesture is suspended while crop selection is on (SPEC §3/§6), and
+the zoom goes through the same `zoom_by` as the wheel — so it is clamped to
+0.02–32× and pivots on the centroid exactly like wheel zoom (SPEC §6).
+
+What **cannot** be verified headlessly: no harness can synthesise touchpad
+pinch events. AT-SPI exposes widgets and actions, not touch; XTEST fakes core
+pointer/keyboard events only (no XI2 touch); GDK has no touch-emulation knob;
+and injecting a virtual multi-touch device through `/dev/uinput` needs root
+plus a libinput-driven X server — none of which a bare CI box has. So the
+last step needs a human with a touchpad or touchscreen:
+
+1. On a laptop, run TrimPhoto on any photo (a nested `Xephyr` window on your
+   desktop works; or just run it normally).
+2. Pinch **out** with two fingers on the trackpad: the view should zoom in
+   **about the pinch centroid**, smoothly, clamped at 32× — same feel and
+   limits as the scroll wheel.
+3. Pinch **in**: zoom out about the centroid, down to 2%.
+4. While zoomed in, pan by dragging: panning must track 1:1; in fit view a
+   drag raises the one-per-drag "zoom in first" toast, and **pinch must still
+   work there** (it is a separate gesture — SPEC §6).
+5. Turn on crop selection (the region button): pinch must do nothing while
+   the mode is on (SPEC §3/§6 suspend all zoom/pan).
+6. Watch the pulse bar's label while a pipeline runs: the side-to-side sweep
+   should read as a calm pulse at 60 Hz, not a flicker.
+
+If any step misbehaves, the suspects in order are: the tracker baseline not
+resetting on `begin` (unit-tested — check `PinchZoomTracker`), the centroid
+falling back to the view centre because `bounding_box_center()` returns
+`None` on your stack, or the `selecting` guard in the `scale_changed`
+handler.

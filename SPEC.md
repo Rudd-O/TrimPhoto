@@ -129,6 +129,17 @@ operates on the cropped region).
   size while insets are set), for quick reductions without typing. **1:1** is
   Resize's reset: it puts both spinners back on the effective base.
 - resizing overwrites the source in place and preserves the source format.
+- **Colour-accurate resampling (must):** the resampling filter mixes pixel
+  values in **linear light**, never in gamma-encoded sRGB: each channel is
+  decoded sRGB → linear before the filter runs and re-encoded linear → sRGB
+  after, so averaging cannot darken midtones or shift hues the way gamma-space
+  filtering does. Alpha is filtered **premultiplied** — a transparent pixel
+  contributes no colour to its neighbours — and unpremultiplied on the way
+  out. The source's bit depth is preserved (an 8-bit source resizes to 8-bit,
+  a 16-bit source to 16-bit), and a **1:1 resize is the identity**, byte for
+  byte. The rationale and the measured behaviour live in
+  `doc/ColorFidelity.md`; the preview-side rule is §8's colour-fidelity
+  bullet.
 
 ### Rotate / Flip
 
@@ -150,6 +161,11 @@ Ordered **after** Resize, never before, and as **two separate operations**:
 ### Convert
 
 - target format **JPEG** or **PNG**, chosen with a combo row.
+- the combo is **seeded with the source's own format** when the image loads —
+  Convert's "off" state is the source's format/quality (§3 common rules), so
+  an untouched image has no active Convert and the Save buttons stay
+  insensitive (§4 gating); the JPEG quality slider is seeded the same way
+  (§7).
 - JPEG has a **1–100 quality slider**; PNG has **no slider** — it always encodes at the maximum compression effort (SPEC §7).
 - a third tile (**Saves as**) shows the new file name the result will be
   written to, so the user can see it will be saved under a different name; the
@@ -311,6 +327,10 @@ pipeline**, recomputed whenever anything that affects it changes:
   resolution makes the preview visibly softer/blockier when enlarged, and
   converting shows the target format's artifacts. A poll only ever accepts its
   own run's result, so a stale in-RAM result can never mask a new one.
+- **Colour fidelity, resampling (must):** Resize filters in linear light with
+  premultiplied alpha (§3 Resize): the preview of a resized image must never
+  show the darkening/muddying that gamma-space averaging produces, and
+  transparent pixels must never bleed colour into opaque ones.
 - **Colour fidelity (must):** the preview must not shift the source's colours.
   Decoded pixels arrive in the `image` crate's RGBA order, but a cairo
   `ImageSurface` in `ARgb32` format stores `0xAARRGGBB` in *native* byte order
@@ -388,7 +408,19 @@ cases when crates are not available.
 Exceptions may be made to this rule on a case-by-case basis.  They will
 be listed under this section.
 
-## 11. Out of scope / non-goals
+- **GEGL — evaluated 2026-12, deferred (no exception granted).** The Rust
+  bindings (`gegl` / `gegl-sys` / `babl` crates, GNOME World's gegl-rs) exist
+  on crates.io but are **not packaged as Fedora RPMs**, and Fedora ships the
+  C library itself as `gegl04`. Adopting GEGL would therefore mean vendoring
+  four crates or packaging them upstream, plus a rewrite of the pipeline onto
+  GObjects. TrimPhoto's operation list is a fixed linear chain (crop →
+  resize → rotate/flip → convert) that needs none of GEGL's non-destructive
+  graph, ROI or tiled-buffer machinery, and the colour-accuracy advantage
+  GEGL offers is captured natively instead (linear-light resampling, §3 /
+  §8). The full evaluation and the criteria for revisiting the decision live
+  in `doc/GEGL.md`.
+
+## 12. Out of scope / non-goals
 
 The following are deliberately **not** part of TrimPhoto and should not be
 added without revisiting this spec:
@@ -400,7 +432,7 @@ added without revisiting this spec:
   a new file); there is no edit stack, so a save cannot be undone from within
   the app.
 
-## 12. License
+## 13. License
 
 - The project is licensed **GPL-3.0-or-later**; the full text lives in
   `LICENSE`, and the license applies to the project as a whole. Source files
