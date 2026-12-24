@@ -181,7 +181,10 @@ Ordered **after** Resize, never before, and as **two separate operations**:
   insensitive (§4 gating); the JPEG quality slider is seeded the same way
   (§7).
 - JPEG has a **1–100 quality slider**; PNG has **no slider** — it always encodes at the maximum compression effort (SPEC §7).
-- a third tile (**Saves as**) shows the new file name the result will be
+- a tile below the quality slider (**Estimated size**) shows the predicted
+  file size of the result in humanized bytes (§7); it reads an em dash until
+  the first pipeline result lands.
+- a further tile (**Saves as**) shows the new file name the result will be
   written to, so the user can see it will be saved under a different name; the
   tile is hidden when the format would not change.
 - conversion writes a sibling file with the new extension (the source is left
@@ -287,6 +290,18 @@ Ordered **after** Resize, never before, and as **two separate operations**:
   effort (DEFLATE level 9) — the compute is cheap and the slider bought
   nothing.
 - The JPEG estimate is O(1) over the file header/compression stats only.
+- **Estimated size tile:** below the JPEG quality slider, an **Estimated
+  size** tile shows the predicted file size of the result in humanized bytes —
+  `789 bytes` under 1 KiB, `456.78 KiB` / `12.34 MiB` above (two decimals,
+  binary units). The prediction is computed on the preview worker whenever a
+  result lands: the post-operation pixels are downscaled to a ≤384 px
+  thumbnail, encoded at the effective format and quality (the JPEG slider
+  value; PNG max effort), and scaled back up by the pixel ratio — so the tile
+  tracks the quality slider, crop/resize dimensions and format choice without
+  re-encoding the full image. It is a prediction, not the saved byte count: a
+  profiled source's file additionally carries its ICC profile (§4), which the
+  tile does not add, and content complexity makes the proxy approximate.
+  Before the first pipeline result lands it reads **—**.
 
 ## 8. Real-time preview pipeline, progress overlay & cancellation
 

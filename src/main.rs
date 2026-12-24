@@ -19,9 +19,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use trimphoto::color::{ImageColorSpace, embed_color_profile};
 use trimphoto::editing::{
-    EditResult, PinchZoomTracker, clamped_crop_insets, crop_image, encode_image, flip_image,
-    jpeg_quality_from_bytes, load_image_from_bytes, resize_image_managed, rgba_to_cairo_argb32,
-    rotate_image,
+    EditResult, PinchZoomTracker, clamped_crop_insets, crop_image, encode_image,
+    estimate_encoded_size, flip_image, humanize_bytes, jpeg_quality_from_bytes,
+    load_image_from_bytes, resize_image_managed, rgba_to_cairo_argb32, rotate_image,
 };
 
 fn main() -> gtk::glib::ExitCode {
@@ -920,6 +920,9 @@ struct PipelineResult {
     /// The source's detected color space (SPEC §2/§4): the commit path
     /// re-embeds its profile into whatever bytes get written.
     color_space: ImageColorSpace,
+    /// Predicted file size of the save (SPEC §7), computed on the worker;
+    /// `None` only if the proxy encode failed.
+    estimated_size: Option<u64>,
 }
 
 /// Runs the preview pipeline off-thread with cooperative cancellation.
@@ -1029,6 +1032,19 @@ fn perform_pipeline(
     if stopped() {
         return Err("cancelled".to_string());
     }
+    // Estimated file size for the tile (SPEC §7): proxy-encode the post-op
+    // pixels at the effective settings — on this worker, never the UI thread.
+    let out_format = if plan.convert {
+        plan.target_format
+    } else {
+        plan.source_format
+    };
+    let out_quality = if out_format == ImageFormat::Jpeg {
+        plan.quality
+    } else {
+        0
+    };
+    let estimated_size = estimate_encoded_size(&image, out_format, out_quality);
     // When Convert is checked we re-encode and decode back so the preview shows
     // real artifacts; otherwise the preview reuses the post-op pixels by
     // reference (no second full-image copy).
@@ -1070,6 +1086,7 @@ fn perform_pipeline(
         preview,
         dimensions,
         color_space,
+        estimated_size,
     })
 }
 
@@ -1286,6 +1303,12 @@ impl Controller {
                 me.context
                     .preview
                     .set_image_keeping_view(res.preview.as_ref().unwrap_or(&res.pixels));
+                // Estimated-size tile (SPEC §7).
+                let est = res
+                    .estimated_size
+                    .map(humanize_bytes)
+                    .unwrap_or_else(|| "—".to_string());
+                me.context.convert_size_row.set_subtitle(&est);
                 me.busy.finish();
                 me.update_gating();
                 return gtk::glib::ControlFlow::Break;
@@ -1722,6 +1745,7 @@ struct ApplyContext {
     height_row: SpinRow,
     format_row: ComboRow,
     convert_name_row: ActionRow,
+    convert_size_row: ActionRow,
     jpeg_scale: Scale,
     crop_top_row: SpinRow,
     crop_left_row: SpinRow,
@@ -1869,7 +1893,8 @@ fn build_ui(app: &Application, file: &File) {
     let (rotate_row, rotation, degree_buttons) = build_rotate_operation();
     let (flip_row, flip_h, flip_v, flip_buttons) = build_flip_operation();
 
-    let (convert_row, format_row, jpeg_scale, convert_name_row) = build_convert_operation(90.0);
+    let (convert_row, format_row, jpeg_scale, convert_name_row, convert_size_row) =
+        build_convert_operation(90.0);
     operations.append(&crop_row);
     operations.append(&resize_row);
     operations.append(&rotate_row);
@@ -1989,6 +2014,7 @@ fn build_ui(app: &Application, file: &File) {
         height_row,
         format_row,
         convert_name_row,
+        convert_size_row,
         jpeg_scale,
         // Cloned: the selection-mode wiring below also owns handles.
         crop_top_row: crop_top_row.clone(),
@@ -2667,7 +2693,9 @@ fn build_flip_operation() -> (
     (row, flip_h, flip_v, vec![flip_h_btn, flip_v_btn])
 }
 
-fn build_convert_operation(jpeg_quality: f64) -> (ExpanderRow, ComboRow, Scale, ActionRow) {
+fn build_convert_operation(
+    jpeg_quality: f64,
+) -> (ExpanderRow, ComboRow, Scale, ActionRow, ActionRow) {
     let row = ExpanderRow::builder()
         .title("Convert")
         .subtitle("Choose a format and compression")
@@ -2686,7 +2714,13 @@ fn build_convert_operation(jpeg_quality: f64) -> (ExpanderRow, ComboRow, Scale, 
     jpeg_scale.set_hexpand(true);
     jpeg_row.add_suffix(&jpeg_scale);
 
-    // Third tile: the new file name the result will be saved under when the
+    // Third tile: the predicted file size of the result (SPEC §7), below the
+    // quality slider; an em dash until the first pipeline result lands.
+    let size_row = ActionRow::new();
+    size_row.set_title("Estimated size");
+    size_row.set_subtitle("—");
+
+    // Fourth tile: the new file name the result will be saved under when the
     // format actually changes (SPEC §3); hidden while it would not change.
     let name_row = ActionRow::new();
     name_row.set_title("Saves as");
@@ -2694,6 +2728,7 @@ fn build_convert_operation(jpeg_quality: f64) -> (ExpanderRow, ComboRow, Scale, 
 
     row.add_row(&format_row);
     row.add_row(&jpeg_row);
+    row.add_row(&size_row);
     row.add_row(&name_row);
 
     let jpeg_row_v = jpeg_row.clone();
@@ -2701,7 +2736,7 @@ fn build_convert_operation(jpeg_quality: f64) -> (ExpanderRow, ComboRow, Scale, 
         jpeg_row_v.set_visible(row.selected() == 0);
     });
 
-    (row, format_row, jpeg_scale, name_row)
+    (row, format_row, jpeg_scale, name_row, size_row)
 }
 
 /// Pick an output format from a destination file's extension, falling back to

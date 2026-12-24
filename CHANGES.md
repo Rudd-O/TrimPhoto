@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Estimated size tile** below the JPEG quality slider (Convert): a live
+  prediction of the saved file's size in humanized bytes (`789 bytes`,
+  `456.78 KiB`, `12.34 MiB`), computed on the preview worker by proxy-encoding
+  a ≤384 px thumbnail at the effective format/quality and scaling by the pixel
+  ratio (SPEC §3/§7).
 - **Wide-gamut color management (Option B)**: opened images get
   their color space detected from the file (JPEG `APP2 ICC_PROFILE` /
   EXIF `ColorSpace` fallback, PNG `iCCP`, sRGB assumed otherwise); profiled

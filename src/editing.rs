@@ -115,6 +115,64 @@ pub fn encode_image(image: &DynamicImage, format: ImageFormat, quality: u8) -> E
     Ok(cursor.into_inner())
 }
 
+/// Humanized byte count for the estimated-size tile (SPEC §7): integer bytes
+/// under 1 KiB, two decimals with binary units above — `789 bytes`,
+/// `456.78 KiB`, `12.34 MiB`.
+pub fn humanize_bytes(n: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let n = n as f64;
+    if n < KIB {
+        format!("{n:.0} bytes")
+    } else if n < MIB {
+        format!("{:.2} KiB", n / KIB)
+    } else if n < GIB {
+        format!("{:.2} MiB", n / MIB)
+    } else {
+        format!("{:.2} GiB", n / GIB)
+    }
+}
+
+/// Predict the encoded file size (SPEC §7): proxy-encode a ≤384 px thumbnail
+/// of `image` at the effective settings and scale the byte count back up by
+/// the pixel ratio. Callers run this on the preview worker — a thumbnail
+/// encode is a few milliseconds even for a 30-megapixel source. It is a
+/// prediction, not the saved byte count: a profiled source's file
+/// additionally carries its ICC profile (SPEC §4), which this does not add.
+pub fn estimate_encoded_size(
+    image: &DynamicImage,
+    format: ImageFormat,
+    quality: u32,
+) -> Option<u64> {
+    const MAX_EDGE: u32 = 384;
+    let (w, h) = image.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let long_edge = w.max(h);
+    let (tw, th) = if long_edge > MAX_EDGE {
+        let scale = MAX_EDGE as f64 / long_edge as f64;
+        (
+            (w as f64 * scale).round().max(1.0) as u32,
+            (h as f64 * scale).round().max(1.0) as u32,
+        )
+    } else {
+        (w, h)
+    };
+    // Triangle (bilinear) is plenty for a content-complexity proxy — and
+    // the cheap end of the filter ladder.
+    let thumb = if (tw, th) == (w, h) {
+        image.clone()
+    } else {
+        image.resize_exact(tw, th, FilterType::Triangle)
+    };
+    let bytes = encode_image(&thumb, format, quality.clamp(1, 100) as u8).ok()?;
+    let thumb_px = u64::from(tw) * u64::from(th);
+    let total_px = u64::from(w) * u64::from(h);
+    Some((bytes.len() as u64 * total_px) / thumb_px)
+}
+
 /// Annex K standard luma quantization table (zigzag order). This is the same
 /// base table the JPEG encoder scales by the quality-derived factor, which lets
 /// us invert a stored table back to an approximate quality.
@@ -1151,5 +1209,43 @@ mod tests {
         assert!((1..=100).contains(&loose));
         assert!((1..=100).contains(&tight));
         assert_eq!(png_effort_from_ratio(500, 0), 50);
+    }
+
+    #[test]
+    fn humanize_bytes_matches_the_tile_format() {
+        assert_eq!(humanize_bytes(0), "0 bytes");
+        assert_eq!(humanize_bytes(789), "789 bytes");
+        assert_eq!(humanize_bytes(1023), "1023 bytes");
+        assert_eq!(humanize_bytes(1024), "1.00 KiB");
+        assert_eq!(humanize_bytes(467_743), "456.78 KiB");
+        assert_eq!(humanize_bytes(12_939_428), "12.34 MiB");
+        assert_eq!(humanize_bytes(3_221_225_472), "3.00 GiB");
+    }
+
+    #[test]
+    fn estimated_size_tracks_quality_and_stays_in_the_right_order() {
+        // A smooth two-axis gradient: content a JPEG spends bytes on, without
+        // fine detail the thumbnail would smooth away.
+        let img = DynamicImage::ImageRgba8(ImageBuffer::from_fn(1024, 1024, |x, y| {
+            Rgba([(x / 4) as u8, (y / 4) as u8, ((x + y) / 8) as u8, 255])
+        }));
+        let low = estimate_encoded_size(&img, ImageFormat::Jpeg, 10).expect("estimate");
+        let high = estimate_encoded_size(&img, ImageFormat::Jpeg, 90).expect("estimate");
+        assert!(low < high, "q10 ({low}) must be smaller than q90 ({high})");
+        // Sanity against the real encode of the same image: same order of
+        // magnitude (the proxy is a prediction, SPEC §7).
+        let actual = encode_image(&img, ImageFormat::Jpeg, 90).unwrap().len() as u64;
+        let ratio = high as f64 / actual as f64;
+        assert!(
+            (0.25..4.0).contains(&ratio),
+            "estimate {high} vs actual {actual} (ratio {ratio})"
+        );
+        // Small images are encoded exactly — no scaling involved.
+        let small = DynamicImage::ImageRgba8(ImageBuffer::from_fn(64, 64, |x, y| {
+            Rgba([(x * 4) as u8, (y * 4) as u8, 128, 255])
+        }));
+        let est = estimate_encoded_size(&small, ImageFormat::Jpeg, 90).expect("estimate");
+        let real = encode_image(&small, ImageFormat::Jpeg, 90).unwrap().len() as u64;
+        assert_eq!(est, real, "small-image estimate is the exact encode");
     }
 }
