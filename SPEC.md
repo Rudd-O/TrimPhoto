@@ -350,7 +350,9 @@ pipeline**, recomputed whenever anything that affects it changes:
   label — loading, per-stage pipeline, or saving — must render **inside the
   bar**, with the bar measuring itself around its text. A label beside or
   above the track, or invisible in any mode, is a bug. The file name need not
-  appear in the bar: the window title already carries it.
+  appear in the bar: the window title already carries it. The dark track
+  itself is the label's contrast mechanism — the app draws **no separate
+  backdrop shape** (pill, scrim or the like) behind the label.
 - **On completion:** the preview pixmap is replaced with the new pipeline
   result. The zoom level **must never change when applying changes** — no
   reset, no refit. In a non-fit (manual) zoom, the pan is adjusted *only* to

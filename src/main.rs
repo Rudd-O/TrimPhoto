@@ -752,7 +752,6 @@ impl PulseBar {
         let phase = Rc::new(RefCell::new(0.0));
         let draw_fraction = fraction.clone();
         let draw_phase = phase.clone();
-        let draw_label = label.clone();
         area.set_draw_func(move |_area, cr, w, h| {
             let (w, h) = (w as f64, h as f64);
             // Dark, near-opaque track.
@@ -776,14 +775,9 @@ impl PulseBar {
                 }
             }
             let _ = cr.fill();
-            // A subtle dark pill under the label: wherever the moving part
-            // passes, the text keeps its contrast (SPEC §8's visibility).
-            let (lw, lh) = (draw_label.width() as f64, draw_label.height() as f64);
-            if lw > 0.0 && lh > 0.0 {
-                rounded_bar(cr, (w - lw) / 2.0, lw, lh);
-                cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
-                let _ = cr.fill();
-            }
+            // No backdrop pill under the label: the track's own dark,
+            // near-opaque fill (and the accent block passing under the
+            // white bold text) is the contrast mechanism (SPEC §8).
         });
         let wrap = gtk::Overlay::new();
         wrap.set_can_target(false);

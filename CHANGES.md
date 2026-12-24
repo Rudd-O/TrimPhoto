@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Progress bar:** dropped the semitransparent dark pill drawn behind the
+  bar's label — the track's own dark, near-opaque fill already provides the
+  label's contrast (SPEC §8).
 - **Estimated size tile** below the JPEG quality slider (Convert): a live
   prediction of the saved file's size in humanized bytes (`789 bytes`,
   `456.78 KiB`, `12.34 MiB`), computed on the preview worker by proxy-encoding
