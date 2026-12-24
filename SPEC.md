@@ -372,7 +372,8 @@ pipeline**, recomputed whenever anything that affects it changes:
   cancels that worker and closes the window immediately — quitting never
   waits on a preview worker.  Only an in-flight **save** defers exit (its
   bytes must land), and a quit requested mid-save is honoured when the save
-  completes.
+  completes.  If the save **fails**, the quit request is dropped: the
+  customary error surfaces and the window stays open.
 - **While a pipeline runs:** Apply / Save as are disabled and **all image
   interactions (zoom, pan, wheel) are disabled**; a **pulsating progress bar
   overlays near the bottom of the main view, centred on it** (not on the
