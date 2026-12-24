@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 — 2026-12-24
 
 - **The Saving… bar no longer sits still during the encode:** the encode
   stage fills monotonically — flushed bytes where the encoder emits them
