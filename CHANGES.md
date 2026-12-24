@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Quitting no longer waits on a preview pipeline:** closing the window
+  cancels the in-flight worker and closes at once; only an in-flight save
+  defers exit, and a quit requested mid-save is honoured when it completes
+  (SPEC §4/§8).
+- **Crop stepping on large images stays responsive:** redraws with an
+  unchanged view transform blit a cached raster of the preview instead of
+  re-scaling the full image every frame — that scaled blit was the per-step
+  cost, proportional to source pixels (SPEC §8).
 - **Revealing an image no longer freezes the UI:** the display-referred
   transform and the pixel→cairo surface build moved onto the load/pipeline
   worker; the UI thread swaps the prepared pixmap in, so the "Loading…" bar

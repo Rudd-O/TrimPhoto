@@ -236,6 +236,38 @@ else
     echo "note: skipping the read-only save phase (root bypasses file permissions)"
 fi
 
+# --- exit policy (SPEC §4/§8): closing the window while a preview pipeline
+# --- runs must cancel the worker and exit at once — only an in-flight save may
+# --- defer exit.  Arm a rotation, wait for the worker's start line in the
+# --- timing log (state-driven: the worker is provably running when the close
+# --- lands), close through the window's a11y Close button and require the
+# --- process to exit.
+kill "$APP_PID" 2>/dev/null || true
+wait "$APP_PID" 2>/dev/null || true
+env XDG_RUNTIME_DIR="$ART/rt" DISPLAY="$DISP" TRIMPHOTO_TIMING=1 "$BIN" "$WORK/photo.png" \
+    > "$ART/app-close.log" 2>&1 &
+APP_PID=$!
+drv wait-app || fail "the editor window never appeared for the close run (see $ART/app-close.log)"
+drv wait-pane-ready 30 || fail "the load never populated the pane before the close run clicked"
+drv click-button "180°" || fail "could not select a rotation in the close run"
+starts_before="$(grep -c 'TRIMPHOTO-TIMING start' "$ART/app-close.log" || true)"
+for _ in $(seq 1 250); do
+    [ "$(grep -c 'TRIMPHOTO-TIMING start' "$ART/app-close.log")" -gt "$starts_before" ] && break
+    kill -0 "$APP_PID" 2>/dev/null || fail "the app died before the close run's worker started"
+    sleep 0.02
+done
+[ "$(grep -c 'TRIMPHOTO-TIMING start' "$ART/app-close.log")" -gt "$starts_before" ] \
+    || fail "the close run's worker never started after arming 180°"
+drv click-button "Close" || fail "could not close the window while the pipeline ran"
+exited=0
+for _ in $(seq 1 40); do
+    kill -0 "$APP_PID" 2>/dev/null || { exited=1; break; }
+    sleep 0.05
+done
+[ "$exited" = 1 ] \
+    || fail "the window stayed open 2 s after close while a pipeline ran (SPEC §4/§8)"
+import -window root "$ART/24-closed.png" 2>/dev/null || true
+
 # --- launched with no file: the chooser appears and a good pick opens the
 # --- editor (SPEC §2).  Opt-in (TRIMPHOTO_E2E_CHOOSER=1): on some stacks the
 # --- portal's chooser window never joins the run's accessibility bus, so the
@@ -297,5 +329,5 @@ done
 [ "$exited" = 1 ] || fail "the app did not exit after the pop-up was dismissed"
 fi
 
-echo "OK: frame up, Save gating, bar + timing oracles, rotate+save round-trip, read-only error path; evidence in $ART"
+echo "OK: frame up, Save gating, bar + timing oracles, rotate+save round-trip, read-only error path, close-while-pipeline exit; evidence in $ART"
 kill "$APP_PID" 2>/dev/null || true

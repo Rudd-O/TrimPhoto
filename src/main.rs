@@ -212,8 +212,22 @@ enum ZoomMode {
     Manual,
 }
 
+/// Cached preview raster: the surface generation the pixmap was rendered
+/// from + the view transform + the area size + the rendered pixmap.
+type RasterCache = (u64, f64, f64, f64, i32, i32, cairo::ImageSurface);
+
 struct ViewState {
     surface: Option<cairo::ImageSurface>,
+    /// Bumped on every pixmap swap: the raster cache's surface identity,
+    /// without pointer tricks (a freed-and-reallocated address could alias).
+    surface_gen: u64,
+    /// Rendered raster of the preview at the current view transform and
+    /// generation.  Redraws that only change the crop ghosts blit this
+    /// instead of re-scaling the whole image: software rasterization makes
+    /// that blit proportional to the source's pixel count, which is what made
+    /// stepping a crop field on a large image crawl.  A transform or pixmap
+    /// change invalidates it by key mismatch.
+    cache: Option<RasterCache>,
     width: u32,
     height: u32,
     mode: ZoomMode,
@@ -270,6 +284,8 @@ impl ZoomView {
 
         let state = Rc::new(RefCell::new(ViewState {
             surface: None,
+            surface_gen: 0,
+            cache: None,
             width: 0,
             height: 0,
             mode: ZoomMode::Fit,
@@ -295,24 +311,56 @@ impl ZoomView {
         // Theme flag for the crop exclusion scrim's color (SPEC §3).
         let dark = adw::StyleManager::default().is_dark();
         area.set_draw_func(move |_area, cr, w, h| {
+            // Cache hit when the view transform is unchanged (e.g. only the
+            // crop ghosts moved): blit the cached raster instead of re-scaling
+            // the whole image — on a large source that scaled blit is the
+            // whole cost of the frame, and every crop step paid it.
+            let hit = {
+                let st = draw_state.borrow();
+                let (scale, offset_x, offset_y) = current_transform(&st, w as f64, h as f64);
+                st.surface.is_some()
+                    && scale > 0.0
+                    && st.cache.as_ref().is_some_and(|(g, s, ox, oy, cw, ch, _)| {
+                        *g == st.surface_gen
+                            && *s == scale
+                            && *ox == offset_x
+                            && *oy == offset_y
+                            && *cw == w
+                            && *ch == h
+                    })
+            };
+            if !hit {
+                let st = draw_state.borrow();
+                let Some(surface) = st.surface.as_ref() else {
+                    return;
+                };
+                let (image_w, image_h) = (st.width as f64, st.height as f64);
+                let (scale, offset_x, offset_y) = current_transform(&st, w as f64, h as f64);
+                let Ok(pixmap) = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h) else {
+                    return;
+                };
+                let Ok(cr2) = cairo::Context::new(&pixmap) else {
+                    return;
+                };
+                let _ = cr2.save();
+                cr2.translate(offset_x, offset_y);
+                cr2.scale(scale, scale);
+                cr2.rectangle(0.0, 0.0, image_w, image_h);
+                cr2.clip();
+                let _ = cr2.set_source_surface(surface, 0.0, 0.0);
+                let _ = cr2.paint();
+                let _ = cr2.restore();
+                let generation = st.surface_gen;
+                drop(st);
+                draw_state.borrow_mut().cache =
+                    Some((generation, scale, offset_x, offset_y, w, h, pixmap));
+            }
             let st = draw_state.borrow();
-            let Some(surface) = st.surface.as_ref() else {
+            let Some((_, _, _, _, _, _, pixmap)) = st.cache.as_ref() else {
                 return;
             };
-            let (image_w, image_h) = (st.width as f64, st.height as f64);
-            let (scale, offset_x, offset_y) = current_transform(&st, w as f64, h as f64);
-            if scale <= 0.0 {
-                return;
-            }
-
-            let _ = cr.save();
-            cr.translate(offset_x, offset_y);
-            cr.scale(scale, scale);
-            cr.rectangle(0.0, 0.0, image_w, image_h);
-            cr.clip();
-            let _ = cr.set_source_surface(surface, 0.0, 0.0);
+            let _ = cr.set_source_surface(pixmap, 0.0, 0.0);
             let _ = cr.paint();
-            let _ = cr.restore();
 
             // Crop exclusion hint (SPEC §3): with Crop checked, the strips the
             // bounding box excludes draw as semi-transparent ghosts flush
@@ -628,6 +676,8 @@ impl ZoomView {
             return;
         };
         let mut st = self.state.borrow_mut();
+        st.surface_gen += 1;
+        st.cache = None;
         if reset_view {
             st.surface = Some(surface);
             st.width = width;
@@ -1095,6 +1145,9 @@ fn perform_pipeline(
 struct BusyState {
     apply: Button,
     save_as: Button,
+    /// True only while a commit (save) is in flight: the sole reason exit may
+    /// be deferred (SPEC §4/§8).  A preview pipeline never defers it.
+    committing: Rc<RefCell<bool>>,
     /// Widgets disabled while a pipeline/commit runs (zoom controls + image).
     interactions: Vec<gtk::Widget>,
     overlay_box: gtk::Box,
@@ -1688,6 +1741,8 @@ impl Controller {
         self.busy.bar.set_label("Saving…");
         self.busy.bar.set_fraction(0.0);
         self.busy.start();
+        // The only busy state that may defer exit (SPEC §4/§8).
+        *self.busy.committing.borrow_mut() = true;
 
         let progress = std::sync::Arc::new(std::sync::Mutex::new(0.0f64));
         let slot = std::sync::Arc::new(std::sync::Mutex::new(None::<Result<(), String>>));
@@ -1757,6 +1812,7 @@ impl Controller {
                             "Saved {}",
                             file_display_name(&dest_for_ui)
                         )));
+                        *me.busy.committing.borrow_mut() = false;
                         me.busy.finish();
                         me.update_gating();
                         me.refresh_convert_name();
@@ -1771,6 +1827,7 @@ impl Controller {
                         *me.context.pending_quit.borrow_mut() = false;
                         me.toast_overlay
                             .add_toast(Toast::new(&format!("Could not save: {e}")));
+                        *me.busy.committing.borrow_mut() = false;
                         me.busy.finish();
                         me.update_gating();
                     }
@@ -2039,6 +2096,7 @@ fn build_ui(app: &Application, file: &File) {
         overlay_box: overlay_box.clone(),
         bar: busy_bar.clone(),
         active: Rc::new(RefCell::new(false)),
+        committing: Rc::new(RefCell::new(false)),
     };
 
     // GNOME HIG: F9 toggles a transient utility pane.
@@ -2097,21 +2155,6 @@ fn build_ui(app: &Application, file: &File) {
         pending_quit: pending_quit.clone(),
     };
 
-    // Deferring exit during an in-flight save (see SPEC.md): inhibit the close
-    // while a save runs, then quit once it succeeds.
-    window.connect_close_request({
-        let busy = busy.clone();
-        let pending_quit = pending_quit.clone();
-        move |_window| {
-            if *busy.active.borrow() {
-                *pending_quit.borrow_mut() = true;
-                gtk::glib::Propagation::Stop
-            } else {
-                gtk::glib::Propagation::Proceed
-            }
-        }
-    });
-
     // Save / Save-as GActions: Ctrl+S / Ctrl+Shift+S trigger them and the
     // header buttons mirror their enabled state (SPEC §4).
     let save_action = gio::SimpleAction::new("save", None);
@@ -2140,6 +2183,30 @@ fn build_ui(app: &Application, file: &File) {
         save_action: save_action.clone(),
         saveas_action: saveas_action.clone(),
     };
+
+    // Exit policy (SPEC §4/§8): only an in-flight SAVE defers exit — its
+    // bytes must land, and a quit requested mid-save is honoured when the save
+    // completes.  A preview pipeline in flight is cancelled and the window
+    // closes at once: quitting must never wait on a preview worker.  (One
+    // image per process today, so closing this window quits it; a multi-window
+    // future would scope this to the one window's controller.)
+    window.connect_close_request({
+        let busy = busy.clone();
+        let pending_quit = pending_quit.clone();
+        let runner = controller.runner.clone();
+        move |_window| {
+            if *busy.committing.borrow() {
+                *pending_quit.borrow_mut() = true;
+                return gtk::glib::Propagation::Stop;
+            }
+            if *busy.active.borrow() {
+                // Cancel the in-flight preview worker; it aborts at its next
+                // stage boundary and the process is exiting regardless.
+                runner.cancel.lock().unwrap().store(true, Ordering::Relaxed);
+            }
+            gtk::glib::Propagation::Proceed
+        }
+    });
 
     // Crop controls restart the preview and re-evaluate the gating, like the
     // other operations (SPEC §3/§4).

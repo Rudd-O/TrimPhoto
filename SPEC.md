@@ -350,7 +350,11 @@ pipeline**, recomputed whenever anything that affects it changes:
   for profiled sources, the display-referred transform — runs on the load or
   pipeline worker; the UI thread only swaps the prepared pixmap in (a pointer
   swap plus one draw).  Revealing a freshly loaded image or a pipeline result
-  must not block a frame callback.
+  must not block a frame callback.  Redraws that change only the crop ghosts
+  blit a **cached raster** of the unchanged view transform instead of
+  re-scaling the full image: stepping a crop field on a large image must stay
+  responsive (the scaled blit was the per-step cost, proportional to the
+  source's pixel count).
 - **One worker at a time:** the gate that starts a pipeline checks two
   promises before spawning: at least 550 ms have passed since the last
   control change, and no worker is winding down (cancellation takes effect
@@ -361,6 +365,11 @@ pipeline**, recomputed whenever anything that affects it changes:
   initial delay outlasts the quiet period may dispatch once on that gap;
   the following repeat cancels it.  The worker in flight winds down at a
   reduced scheduling priority, so the UI thread keeps its CPU.
+- **Exit (must):** closing the window while a preview pipeline is in flight
+  cancels that worker and closes the window immediately — quitting never
+  waits on a preview worker.  Only an in-flight **save** defers exit (its
+  bytes must land), and a quit requested mid-save is honoured when the save
+  completes.
 - **While a pipeline runs:** Apply / Save as are disabled and **all image
   interactions (zoom, pan, wheel) are disabled**; a **pulsating progress bar
   overlays near the bottom of the main view, centred on it** (not on the
