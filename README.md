@@ -43,7 +43,10 @@ operation, so resize works on the cropped region.
 Set width and height. *Keep proportions* is on by default
 and locks the aspect ratio; the **1:1 / ½ / ¼** buttons jump straight to a
 fraction of the base size — the cropped size while insets are set — and
-**1:1** is the reset that puts you back on it.
+**1:1** is the reset that puts you back on it. The **More** button opens
+three fit-in-box presets — 640×480, 1280×720 and 1920×1080 — labelled to
+the image's orientation: with proportions on, the image shrinks into the
+box (never grows); with proportions off, the box's numbers apply exactly.
 
 ### Rotate and flip
 
