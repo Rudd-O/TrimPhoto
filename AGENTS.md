@@ -39,7 +39,8 @@ Never drive the user's real display (`:0`). Use the nested display:
 - Stop test instances with `pkill -x trimphoto`.
 - For a repeatable screenshot use `make screenshot` (`scripts/screenshot.sh`);
   it brings up and tears down a throwaway nested X server. The display
-  bringup/teardown lore lives in `doc/Development.md`.
+  bringup/teardown lore lives in `doc/Development.md`.  Use photo
+  ~/Downloads/Cute_dog.jpg for the preview.
 
 Visual checks are evidence; compiling and unit tests are **not** visible proof
 of UI behaviour.
