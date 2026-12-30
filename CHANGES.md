@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Nautilus: a single "Edit with TrimPhoto" entry for the whole selection** —
+  selecting several PNG/JPEG files shows one menu item that opens them all,
+  rather than one entry per file. The extension now installs under the data
+  directory (`/usr/share/nautilus-python/extensions/`), matching the RPM and
+  `make install`.
+
 ## 0.2.0 — 2026-12-24
 
 - **More resize presets:** a popover beside 1:1/½/¼ with three fit-in-box

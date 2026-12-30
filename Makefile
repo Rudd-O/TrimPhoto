@@ -12,7 +12,6 @@ PREFIX ?= /usr/local
 DESTDIR ?=
 bindir := $(DESTDIR)$(PREFIX)/bin
 datadir := $(DESTDIR)$(PREFIX)/share
-libdir := $(DESTDIR)$(PREFIX)/lib
 
 .PHONY: all clean build test clippy qa test-gui install uninstall screenshot dist rpm srpm
 
@@ -64,14 +63,14 @@ install: $(XA)
 	install -Dm644 com.rudd-o.TrimPhoto.desktop \
 		$(datadir)/applications/com.rudd-o.TrimPhoto.desktop
 	install -Dm644 nautilus/trimphoto.py \
-		$(libdir)/nautilus-python/extensions/trimphoto.py
+		$(datadir)/nautilus-python/extensions/trimphoto.py
 	@command -v update-desktop-database >/dev/null 2>&1 \
 		&& update-desktop-database -q $(datadir)/applications || true
 
 uninstall:
 	rm -f $(bindir)/$(PROGNAME)
 	rm -f $(datadir)/applications/com.rudd-o.TrimPhoto.desktop
-	rm -f $(libdir)/nautilus-python/extensions/trimphoto.py
+	rm -f $(datadir)/nautilus-python/extensions/trimphoto.py
 	@command -v update-desktop-database >/dev/null 2>&1 \
 		&& update-desktop-database -q $(datadir)/applications || true
 

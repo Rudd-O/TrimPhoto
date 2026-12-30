@@ -47,9 +47,9 @@ mkdir -p %{buildroot}%{_datadir}/applications
 install -Dm644 com.rudd-o.TrimPhoto.desktop \
     %{buildroot}%{_datadir}/applications/com.rudd-o.TrimPhoto.desktop
 # Nautilus context-menu extension (shipped by the trimphoto-nautilus subpackage).
-mkdir -p %{buildroot}%{_libdir}/nautilus-python/extensions
+mkdir -p %{buildroot}%{_datadir}/nautilus-python/extensions
 install -Dm644 nautilus/trimphoto.py \
-    %{buildroot}%{_libdir}/nautilus-python/extensions/trimphoto.py
+    %{buildroot}%{_datadir}/nautilus-python/extensions/trimphoto.py
 
 %check
 %cargo_test
@@ -70,7 +70,7 @@ Adds an "Edit with TrimPhoto" entry to the Nautilus context menu for PNG and
 JPEG files, opening the selection in TrimPhoto for editing.
 
 %files nautilus
-%{_libdir}/nautilus-python/extensions/trimphoto.py
+%{_datadir}/nautilus-python/extensions/trimphoto.py
 
 %changelog
 * Thu Dec 24 2026 Manuel Amador (Rudd-O) <rudd-o@rudd-o.com> - 0.2.0-%{mybuildnumber}

@@ -1,40 +1,36 @@
-"""Nautilus context-menu extension: "Edit with TrimPhoto" for PNG and JPEG.
-
-Adds a single context-menu entry on image files whose MIME type is image/png or
-image/jpeg; activating it launches the ``trimphoto`` binary on the selection.
-Targets the classic nautilus-python ``MenuProvider`` API.
-"""
-
-import gi
-
-try:
-    gi.require_version("Nautilus", "4.0")
-except ValueError:  # older nautilus-python namespace
-    gi.require_version("Nautilus", "3.0")
+"""Nautilus context-menu extension: "Edit with TrimPhoto" for PNG and JPEG."""
 
 from gi.repository import Gio, GObject, Nautilus
 
 
 class TrimPhotoMenuProvider(GObject.GObject, Nautilus.MenuProvider):
-    """One context-menu entry per selected PNG/JPEG file."""
+    """Context-menu entry for selected PNG/JPEG files."""
 
     MIME_TYPES = ("image/png", "image/jpeg")
 
-    def get_file_items(self, files):
-        items = []
-        for file in files:
-            if file.get_mime_type() not in self.MIME_TYPES:
-                continue
-            item = Nautilus.MenuItem(
-                name="TrimPhoto::EditWithTrimPhoto",
-                label="Edit with TrimPhoto",
-            )
-            item.connect("activate", self.on_activate, file)
-            items.append(item)
-        return items
+    def __init__(self):
+        super().__init__()
 
-    def on_activate(self, _menu, file):
-        Gio.Subprocess.new(
-            ["trimphoto", file.get_location().get_uri()],
-            Gio.SubprocessFlags.NONE,
+    def get_file_items(self, files):
+        image_files = [f for f in files if f.get_mime_type() in self.MIME_TYPES]
+        if not image_files:
+            return []
+
+        item = Nautilus.MenuItem(
+            name="TrimPhoto::EditWithTrimPhoto",
+            label="Edit with TrimPhoto",
         )
+        item.connect("activate", self.on_activate, image_files)
+        return [item]
+
+    def get_background_items(self, _current_folder):
+        return []
+
+    def on_activate(self, _menu, files):
+        for file in files:
+            location = file.get_location()
+            if location:
+                Gio.Subprocess.new(
+                    ["trimphoto", location.get_uri()],
+                    Gio.SubprocessFlags.NONE,
+                )
