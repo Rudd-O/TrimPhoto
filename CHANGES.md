@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 — 2026-12-30
 
 - **Nautilus: a single "Edit with TrimPhoto" entry for the whole selection** —
   selecting several PNG/JPEG files shows one menu item that opens them all,

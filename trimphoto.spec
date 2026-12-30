@@ -3,7 +3,7 @@
 %define mybuildnumber %{?build_number}%{?!build_number:1}
 
 Name:           trimphoto
-Version:        0.2.0
+Version:        0.2.1
 Release:        %{mybuildnumber}%{?dist}
 Summary:        Single-window GTK4 image utility for quick resizes, rotations and converts
 
@@ -73,6 +73,10 @@ JPEG files, opening the selection in TrimPhoto for editing.
 %{_datadir}/nautilus-python/extensions/trimphoto.py
 
 %changelog
+* Wed Dec 30 2026 Manuel Amador (Rudd-O) <rudd-o@rudd-o.com> - 0.2.1-%{mybuildnumber}
+- Nautilus: a single "Edit with TrimPhoto" entry for the whole selection;
+  the extension installs under the data directory.
+
 * Thu Dec 24 2026 Manuel Amador (Rudd-O) <rudd-o@rudd-o.com> - 0.2.0-%{mybuildnumber}
 - More fit-in-box resize presets (640×480, 1280×720, 1920×1080) behind a
   menu-style More button, labelled to the image's orientation.
